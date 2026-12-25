@@ -79,7 +79,8 @@ public enum IFCWriter {
     /// Stated in every IFC file: what this model is and is not.
     public static let referenceNotice = "Phone scan reference model in metres. Not certified as-built. Element descriptions mark assumed or unobserved dimensions."
 
-    public static func build(elements: [BoxElement], projectName: String, fileName: String,
+    /// - Parameter rooms: nil: the rooms that the walls enclose.
+    public static func build(elements: [BoxElement], rooms: [RoomSpace]? = nil, projectName: String, fileName: String,
                              date: Date = Date(), application: String = "Enhcept AsBuilt") -> String {
         let usable = ExportSelection(elements).drawn
         // Height zero is where the phone started, so the storey is put at the foot of the walls. Nothing moves.
@@ -88,6 +89,7 @@ public enum IFCWriter {
         let model = IFCModel(project: projectName, file: fileName, notice: notice, floor: feet.isEmpty ? 0 : feet[(feet.count - 1) / 2])
         for e in usable where e.kind == .wall { model.addWall(e) }
         for e in usable where e.kind != .wall { model.addElement(e) }
+        for (i, room) in (rooms ?? RoomFinder.rooms(in: usable)).enumerated() { model.addRoom(room, number: i + 1) }
         model.finish()
 
         let stamp = DateFormatter()
@@ -128,6 +130,7 @@ private final class IFCModel {
     private var contained: [Int] = []
     private var walls: [Wall] = []
     private var wallTypes: [WallType] = []
+    private var spaces: [Int] = []
     private let floor: Double
     private var usedIDs = Set<String>()
     private var origin = 0, up = 0, east = 0, world = 0, body = 0, axes = 0
@@ -265,6 +268,25 @@ private final class IFCModel {
         properties(e, element)
     }
 
+    /// A room between the scanned wall faces. Without a scanned ceiling it has an area but no body.
+    func addRoom(_ r: RoomSpace, number: Int) {
+        guard r.outline.count >= 3, r.area > 0 else { return }
+        let key = r.id?.uuidString ?? "room \(number)"
+        let placement = place(in: level, at: Vec3(0, 0, r.floor - floor), axis: up, x: east)
+        var shape = "$"
+        if let height = r.height {
+            let points = r.outline.map { add("IFCCARTESIANPOINT((\(self.number($0.x)),\(self.number($0.y))))") }
+            let line = add("IFCPOLYLINE((\(list(points + points.prefix(1)))))")
+            shape = "#\(product([sweep(add("IFCARBITRARYCLOSEDPROFILEDEF(.AREA.,$,#\(line))"), height)]))"
+        }
+        let space = add("IFCSPACE(\(id("space|" + key)),$,'\(number)',\(r.confidence.map(Self.text) ?? "$"),$,#\(placement),\(shape),\(Self.text(r.name)),.ELEMENT.,.INTERNAL.,$)")
+        var sizes = [add("IFCQUANTITYAREA('NetFloorArea',$,$,\(self.number(r.area)),$)"), add("IFCQUANTITYLENGTH('NetPerimeter',$,$,\(self.number(r.perimeter)),$)")]
+        if let height = r.height { sizes.append(add("IFCQUANTITYLENGTH('Height',$,$,\(self.number(height)),$)")) }
+        let set = add("IFCELEMENTQUANTITY(\(id("sizes|" + key)),$,'Qto_SpaceBaseQuantities',$,$,(\(list(sizes))))")
+        add("IFCRELDEFINESBYPROPERTIES(\(id("has sizes|" + key)),$,$,$,(#\(space)),#\(set))")
+        spaces.append(space)
+    }
+
     /// What is known about an element beyond its shape, and how it is known.
     private func properties(_ e: BoxElement, _ element: Int) {
         var values: [(String, String)] = []
@@ -297,6 +319,7 @@ private final class IFCModel {
             add("IFCRELASSOCIATESMATERIAL(\(id("wall type material|" + t.name)),$,$,$,(#\(type)),#\(made.layers))")
             add("IFCRELDEFINESBYTYPE(\(id("wall type use|" + t.name)),$,$,$,(\(list(t.members))),#\(type))")
         }
+        if !spaces.isEmpty { add("IFCRELAGGREGATES(\(id("spaces")),$,$,$,#\(storey),(\(list(spaces))))") }
         guard !contained.isEmpty else { return }
         add("IFCRELCONTAINEDINSPATIALSTRUCTURE(\(id("contained")),$,$,$,(\(list(contained))),#\(storey))")
     }

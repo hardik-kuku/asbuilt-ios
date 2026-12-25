@@ -182,9 +182,11 @@ public struct DXFWriter {
 
 /// 2D as-built floor plan from room elements (metres, 1 unit = 1 m).
 public enum PlanDrawing {
-    /// - Parameter unseen: per element the parts of a wall, in metres from its start, that the scanner did not see
-    ///   (`WallFinding.unseen`). They go on a layer of their own. Empty when the walls were not checked.
-    public static func dxf(_ elements: [BoxElement], unseen: [[ClosedRange<Double>]] = []) -> String {
+    /// - Parameters:
+    ///   - unseen: per element the parts of a wall, in metres from its start, that the scanner did not see
+    ///     (`WallFinding.unseen`). They go on a layer of their own. Empty when the walls were not checked.
+    ///   - rooms: nil: the rooms that the walls enclose.
+    public static func dxf(_ elements: [BoxElement], unseen: [[ClosedRange<Double>]] = [], rooms: [RoomSpace]? = nil) -> String {
         var d = DXFWriter()
         var hasInferred = false, hasDoor = false, hasHeights = false
         let selection = ExportSelection(elements)
@@ -273,6 +275,14 @@ public enum PlanDrawing {
                 d.text(label, at: e.center, height: 0.06, rotation: readable, layer: "A-ANNO-DIMS", color: 4)
             }
         }
+        let rooms = rooms ?? RoomFinder.rooms(in: all)
+        for r in rooms {
+            let p = r.labelPoint
+            let lines = [r.name, String(format: "%.2f m2", r.area)] + (r.height.map { [String(format: "H %.3f", $0)] } ?? [])
+            for (i, line) in lines.enumerated() {
+                d.text(line, at: Vec3(p.x, p.y - Double(i) * 0.18, 0), height: 0.12, rotation: 0, layer: "A-AREA-IDEN", color: 7)
+            }
+        }
         // State drawing units and limits visibly as well as in the DXF header.
         let corners = all.flatMap { $0.planOutline() }
         let left = corners.map(\.x).min() ?? 0, bottom = corners.map(\.y).min() ?? 0
@@ -284,6 +294,7 @@ public enum PlanDrawing {
         if hasInferred {
             notes.append("LAYER A-WALL-INFERRED: HIDDEN FROM THE SCANNER, FOR EXAMPLE BY FURNITURE. POSITION NOT MEASURED.")
         }
+        if !rooms.isEmpty { notes.append("ROOM AREAS ARE BETWEEN THE SCANNED WALL FACES. NOT FOR CONTRACTS WITHOUT A CHECK ON SITE.") }
         if hasDoor { notes.append("DOORS ARE DRAWN CLOSED: THE HINGE SIDE AND SWING WERE NOT MEASURED.") }
         if hasHeights { notes.append("BOTTOM: HEIGHT OF THE LOWEST POINT ABOVE THE FOOT OF THE WALLS, IN METRES.") }
         if all.contains(where: \.isUnchecked) { notes.append("LAYERS ENDING IN -UNCHECKED: FOUND BY THE APP, NOT CHECKED BY A PERSON.") }

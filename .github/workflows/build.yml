@@ -47,9 +47,11 @@ jobs:
             echo "::error::XcodeGen did not find its setting presets"; exit 1
           fi
       - name: Build (no signing)
+        # The warnings name code that Xcode needs more than 1.5 s to understand, before it becomes an error.
         run: |
           xcodebuild -project AsBuilt.xcodeproj -scheme AsBuilt -configuration Release \
             -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            OTHER_SWIFT_FLAGS='$(inherited) -Xfrontend -warn-long-function-bodies=1500 -Xfrontend -warn-long-expression-type-checking=1500' \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
       - name: Package IPA
         run: |

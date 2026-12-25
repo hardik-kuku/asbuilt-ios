@@ -20,6 +20,8 @@ struct ReportData: Codable {
     var wallCheck: [String]? = nil
     /// Says when the corrected elements could not be read (optional for older readers).
     var layoutWarning: String? = nil
+    /// Says that the operator limited the scan to a part of it (optional for older readers).
+    var scanArea: String? = nil
 }
 
 /// Reports measurement checks and their limits separately from model completeness.
@@ -34,7 +36,13 @@ enum ReportBuilder {
                    accuracy: accuracy, fieldVerified: accuracy.fieldVerified, statement: accuracy.statement,
                    repeatPassReview: repeatPassLines(c),
                    wallCheck: c.scanDir.flatMap { WallReview.load($0) }.map { walls in WallReview.lines(walls).map { $0.text } },
-                   layoutWarning: c.scanDir.flatMap(ElementEdits.warning))
+                   layoutWarning: c.scanDir.flatMap(ElementEdits.warning), scanArea: areaLine(c))
+    }
+
+    static func areaLine(_ c: ReportContext) -> String? {
+        guard let dir = c.scanDir, ScanArea.region(in: dir) != nil else { return nil }
+        return "The operator marked a part of this scan as the area that matters. "
+            + (ScanArea.limitsFiles ? "What lies outside it is not in the files; the original scan is kept complete." : "The exported files still contain the whole scan.")
     }
 
     /// Plain lines describing each repeat pass, held areas and the user's decisions.

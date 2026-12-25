@@ -30,194 +30,225 @@ struct ElementReviewView: View {
     @State private var findings: [UUID: WallFinding] = [:]
     @State private var compared: [BoxElement] = []
 
+    // The page is in small parts on purpose: Xcode could not type-check it as one expression in time.
     var body: some View {
+        page
+            .navigationBarBackButtonHidden(dirty)
+            .toolbar {
+                if dirty {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button { confirmLeave = true } label: { Label("Back", systemImage: "chevron.left") }
+                    }
+                }
+            }
+            .confirmationDialog("Save your changes?", isPresented: $confirmLeave, titleVisibility: .visible) {
+                Button("Save and go back") { save(); if !dirty { dismiss() } }
+                Button("Discard changes", role: .destructive) { dismiss() }
+                Button("Keep editing", role: .cancel) {}
+            } message: { Text("Element edits have not been saved.") }
+            .confirmationDialog("Go back to what the scan found?", isPresented: $confirmReset, titleVisibility: .visible) {
+                Button("Start over", role: .destructive) { startOver() }
+                Button("Cancel", role: .cancel) {}
+            } message: { Text("Your corrections on this screen are replaced by the original elements. Undo brings them back until you leave. Nothing changes in the files until you save.") }
+            .onChange(of: elements) { _, _ in saved = false }
+            .task(id: elements) { await compare() }
+    }
+
+    private var page: some View {
         List {
-            Section {
-                if elements.isEmpty {
-                    Text("Add geometry using measured dimensions and project coordinates.").foregroundStyle(Theme.sub).premiumRow(separator: .hidden)
-                } else {
-                    plan.frame(height: 240).premiumRow(separator: .hidden)
-                }
-                Text("Tap an element to check or correct it. Your corrections go into the CAD, BIM and report files. The scan itself never changes.")
-                    .font(.footnote).foregroundStyle(Theme.sub).premiumRow(separator: .hidden)
-                let open = drafts.filter { WallReview.needsLook($0.element, findings[$0.id]) }.count
-                if open > 0 {
-                    Notice("Walls that do not clearly match the LiDAR scan: \(open). Select one to see why.").premiumRow(separator: .hidden)
-                }
-            }
-            Section {
-                ForEach(drafts) { draft in
-                    Button { selected = draft.id } label: {
-                        HStack {
-                            RowLabel(icon: draft.element.kind == .wall ? "square.split.bottomrightquarter" : "cube", title: draft.element.name,
-                                     detail: detail(draft))
-                            Spacer()
-                            if selected == draft.id { Rectangle().fill(Theme.red).frame(width: 10, height: 10) }
-                        }.contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain).accessibilityAddTraits(selected == draft.id ? .isSelected : []).premiumRow()
-                }
-                .onDelete { indices in
-                    remember()
-                    let removed = Set(indices.compactMap { drafts.indices.contains($0) ? drafts[$0].id : nil })
-                    drafts.removeAll { removed.contains($0.id) }
-                    if let selected, removed.contains(selected) { self.selected = nil }
-                    saved = false
-                }
-                HStack {
-                    Button("Undo", systemImage: "arrow.uturn.backward") { undo() }.buttonStyle(.secondaryAction).disabled(history.isEmpty)
-                    if hasAutomaticLayout {
-                        Button("Start over", systemImage: "arrow.counterclockwise") { confirmReset = true }.buttonStyle(.secondaryAction)
-                    }
-                }
-                .premiumRow(separator: .hidden)
-                Button("Add element", systemImage: "plus") {
-                    remember()
-                    let draft = Draft(element: BoxElement(kind: .beam, name: "New element", center: newPlace, xAxis: Vec3(1, 0, 0),
-                                                        length: 0, height: 0, thickness: 0, confidence: "Manual entry", id: UUID(), origin: .manual))
-                    drafts.append(draft)
-                    selected = draft.id
-                    saved = false
-                }
-                .buttonStyle(.secondaryAction).premiumRow(separator: .hidden)
-            } header: { SectionTitle("All elements", detail: "\(drafts.count)") }
+            introSection
+            listSection
             if let selected, let draft = drafts.first(where: { $0.id == selected }) {
-                let element = Binding<BoxElement>(get: { drafts.first(where: { $0.id == selected })?.element ?? draft.element },
-                                                  set: { value in
-                    if let index = drafts.firstIndex(where: { $0.id == selected }) {
-                        remember(typing: true)
-                        drafts[index].element = Self.typed(value, over: drafts[index].element)
-                    }
-                })
+                let element = binding(for: draft)
                 if let finding = findings[selected] { comparison(finding, draft) }
-                Section {
-                    Group {
-                    TextField("Name", text: element.name)
-                    Picker("Type", selection: Binding(get: { ElementType.of(element.wrappedValue).key }, set: { key in
-                        if let type = ElementType.all.first(where: { $0.key == key }) { element.wrappedValue = element.wrappedValue.changed(to: type) }
-                    })) {
-                        ForEach(ElementType.Discipline.allCases, id: \.self) { group in
-                            Section(group.title) {
-                                ForEach(ElementType.all.filter { $0.discipline == group }) { Text($0.title).tag($0.key) }
-                            }
-                        }
-                    }
-                    if draft.element.kind == .column || draft.element.kind.isRun {
-                        Toggle("Round", isOn: Binding(get: { element.wrappedValue.isRound }, set: { round in
-                            var e = element.wrappedValue
-                            e.section = round ? .round : .rectangular
-                            if round { e[.diameter] = e.thickness > 0 ? e.thickness : max(e.length, e.height) }
-                            element.wrappedValue = e
-                        }))
-                        .toggleStyle(SquareToggleStyle())
-                    }
-                    ForEach(ElementSize.fields(for: draft.element), id: \.field) { size in
-                        dimension(size.title, Binding(get: { element.wrappedValue[size.field] }, set: { value in
-                            element.wrappedValue = resized(element.wrappedValue, size.field, to: value)
-                        }))
-                    }
-                    if draft.element.kind.isRun {
-                        HStack {
-                            Text("Rise (degrees, 90 = straight up)")
-                            Spacer()
-                            TextField("Rise", value: Binding(get: { element.wrappedValue.pitch ?? 0 }, set: { v in
-                                if v.isFinite, abs(v) <= 90 { element.wrappedValue.pitch = v == 0 ? nil : v }
-                            }), format: .number.precision(.fractionLength(0...2)))
-                            .keyboardType(.numbersAndPunctuation).multilineTextAlignment(.trailing)
-                        }
-                    }
-                    dimension("Center X", element.center.x)
-                    dimension("Center Y", element.center.y)
-                    dimension(floor == nil ? "Bottom (0 = phone height at the start)" : "Bottom above the floor",
-                              Binding(get: { element.wrappedValue.bottom - (floor ?? 0) }, set: { value in
-                        element.wrappedValue.center.z += value + (floor ?? 0) - element.wrappedValue.bottom
-                    }))
-                    HStack {
-                        Text("Rotation (degrees)")
-                        Spacer()
-                        TextField("Angle", value: Binding(get: {
-                            atan2(element.wrappedValue.xAxis.y, element.wrappedValue.xAxis.x) * 180 / Double.pi
-                        }, set: { degrees in
-                            guard degrees.isFinite else { return }
-                            let radians = degrees * Double.pi / 180
-                            element.wrappedValue.xAxis = Vec3(cos(radians), sin(radians), 0)
-                        }), format: .number.precision(.fractionLength(1)))
-                        .keyboardType(.numbersAndPunctuation).multilineTextAlignment(.trailing)
-                    }
-                    if let confidence = draft.element.confidence {
-                        Text(confidence).font(.footnote).foregroundStyle(Theme.sub)
-                    }
-                    if draft.element.kind == .wall, draft.element.thickness > 0.005,
-                       draft.element.confidence?.contains(PlanTools.assumedThicknessNote) == true {
-                        Button("Confirm independently measured thickness") {
-                            element.wrappedValue = withMeasuredThickness(element.wrappedValue)
-                        }.buttonStyle(.secondaryAction)
-                    }
-                    }
-                    .premiumRow()
-                } header: { SectionTitle("Edit \(draft.element.name)") }
-                Section {
-                    Group {
-                        detailField("Mark, for example B1", element, \.mark)
-                        detailField("Level or floor", element, \.level)
-                        detailField("Material", element, \.material)
-                        if [.duct, .pipe, .cableTray, .equipment, .fireProtection].contains(draft.element.kind) {
-                            detailField("System, for example chilled water", element, \.system)
-                        }
-                        detailField("Condition", element, \.condition)
-                        detailField("Note", element, \.note)
-                    }
-                    .premiumRow()
-                    HStack {
-                        reviewButton("Confirmed", .confirmed, element)
-                        reviewButton("Leave out", .leftOut, element)
-                    }
-                    .premiumRow(separator: .hidden)
-                    Text(draft.element.isLeftOut ? "Left out of drawings, BIM and reports. It stays in this list."
-                         : "Confirm what you checked on site. An element you leave out can come back at any time.")
-                        .font(.footnote).foregroundStyle(Theme.sub).premiumRow(separator: .hidden)
-                    Button("Make a copy", systemImage: "plus.square.on.square") { duplicate(draft) }
-                        .buttonStyle(.secondaryAction).premiumRow(separator: .hidden)
-                } header: { SectionTitle("Details") }
+                editSection(draft, element)
+                detailsSection(draft, element)
             }
-            Section {
-                Button(dirty ? "Save corrected layout" : saved ? "Saved" : "No changes") { save() }
-                    .buttonStyle(.primaryAction).disabled(!dirty).premiumRow(separator: .hidden)
-                if let error { Text(error).font(.footnote).foregroundStyle(Theme.redText).premiumRow(separator: .hidden) }
-            }
+            saveSection
         }
         .premiumList()
         .navigationTitle("Elements")
-        .onAppear {
-            guard !loaded else { return }
-            loaded = true
-            keepUnreadableEdits()
-            let stored = BoxElement.withIDs(BoxElement.layout(in: dir) ?? []).map { $0.asRiser }
-            drafts = stored.map { Draft(element: $0) }
-            original = stored
+        .onAppear { load() }
+    }
+
+    private func load() {
+        guard !loaded else { return }
+        loaded = true
+        keepUnreadableEdits()
+        let stored = BoxElement.withIDs(BoxElement.layout(in: dir) ?? []).map { $0.asRiser }
+        drafts = stored.map { Draft(element: $0) }
+        original = stored
+    }
+
+    private var introSection: some View {
+        Section {
+            if elements.isEmpty {
+                Text("Add geometry using measured dimensions and project coordinates.").foregroundStyle(Theme.sub).premiumRow(separator: .hidden)
+            } else {
+                plan.frame(height: 240).premiumRow(separator: .hidden)
+            }
+            Text("Tap an element to check or correct it. Your corrections go into the CAD, BIM and report files. The scan itself never changes.")
+                .font(.footnote).foregroundStyle(Theme.sub).premiumRow(separator: .hidden)
+            let open = drafts.filter { WallReview.needsLook($0.element, findings[$0.id]) }.count
+            if open > 0 {
+                Notice("Walls that do not clearly match the LiDAR scan: \(open). Select one to see why.").premiumRow(separator: .hidden)
+            }
         }
-        .navigationBarBackButtonHidden(dirty)
-        .toolbar {
-            if dirty {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button { confirmLeave = true } label: { Label("Back", systemImage: "chevron.left") }
+    }
+
+    private var listSection: some View {
+        Section {
+            ForEach(drafts) { draft in row(draft) }
+                .onDelete { indices in delete(indices) }
+            HStack {
+                Button("Undo", systemImage: "arrow.uturn.backward") { undo() }.buttonStyle(.secondaryAction).disabled(history.isEmpty)
+                if hasAutomaticLayout {
+                    Button("Start over", systemImage: "arrow.counterclockwise") { confirmReset = true }.buttonStyle(.secondaryAction)
+                }
+            }
+            .premiumRow(separator: .hidden)
+            Button("Add element", systemImage: "plus") { add() }
+                .buttonStyle(.secondaryAction).premiumRow(separator: .hidden)
+        } header: { SectionTitle("All elements", detail: "\(drafts.count)") }
+    }
+
+    private func row(_ draft: Draft) -> some View {
+        Button { selected = draft.id } label: {
+            HStack {
+                RowLabel(icon: draft.element.kind == .wall ? "square.split.bottomrightquarter" : "cube", title: draft.element.name,
+                         detail: detail(draft))
+                Spacer()
+                if selected == draft.id { Rectangle().fill(Theme.red).frame(width: 10, height: 10) }
+            }.contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).accessibilityAddTraits(selected == draft.id ? .isSelected : []).premiumRow()
+    }
+
+    private func delete(_ indices: IndexSet) {
+        remember()
+        let removed = Set(indices.compactMap { drafts.indices.contains($0) ? drafts[$0].id : nil })
+        drafts.removeAll { removed.contains($0.id) }
+        if let selected, removed.contains(selected) { self.selected = nil }
+        saved = false
+    }
+
+    private func add() {
+        remember()
+        let draft = Draft(element: BoxElement(kind: .beam, name: "New element", center: newPlace, xAxis: Vec3(1, 0, 0),
+                                            length: 0, height: 0, thickness: 0, confidence: "Manual entry", id: UUID(), origin: .manual))
+        drafts.append(draft)
+        selected = draft.id
+        saved = false
+    }
+
+    private func binding(for draft: Draft) -> Binding<BoxElement> {
+        let id = draft.id
+        return Binding<BoxElement>(get: { drafts.first(where: { $0.id == id })?.element ?? draft.element }, set: { value in
+            if let index = drafts.firstIndex(where: { $0.id == id }) {
+                remember(typing: true)
+                drafts[index].element = Self.typed(value, over: drafts[index].element)
+            }
+        })
+    }
+
+    private func editSection(_ draft: Draft, _ element: Binding<BoxElement>) -> some View {
+        Section {
+            Group {
+                nameFields(element)
+                roundField(draft, element)
+                sizeFields(draft, element)
+                riseField(draft, element)
+                placeFields(element)
+                rotationField(element)
+                noteFields(draft, element)
+            }
+            .premiumRow()
+        } header: { SectionTitle("Edit \(draft.element.name)") }
+    }
+
+    @ViewBuilder private func nameFields(_ element: Binding<BoxElement>) -> some View {
+        TextField("Name", text: element.name)
+        Picker("Type", selection: Binding(get: { ElementType.of(element.wrappedValue).key }, set: { key in
+            if let type = ElementType.all.first(where: { $0.key == key }) { element.wrappedValue = element.wrappedValue.changed(to: type) }
+        })) {
+            ForEach(ElementType.Discipline.allCases, id: \.self) { group in
+                Section(group.title) {
+                    ForEach(ElementType.all.filter { $0.discipline == group }) { Text($0.title).tag($0.key) }
                 }
             }
         }
-        .confirmationDialog("Save your changes?", isPresented: $confirmLeave, titleVisibility: .visible) {
-            Button("Save and go back") { save(); if !dirty { dismiss() } }
-            Button("Discard changes", role: .destructive) { dismiss() }
-            Button("Keep editing", role: .cancel) {}
-        } message: { Text("Element edits have not been saved.") }
-        .confirmationDialog("Go back to what the scan found?", isPresented: $confirmReset, titleVisibility: .visible) {
-            Button("Start over", role: .destructive) { startOver() }
-            Button("Cancel", role: .cancel) {}
-        } message: { Text("Your corrections on this screen are replaced by the original elements. Undo brings them back until you leave. Nothing changes in the files until you save.") }
-        .onChange(of: elements) { _, _ in saved = false }
-        .task(id: elements) { await compare() }
     }
 
-    /// Replaces the note about an assumed wall thickness. Kept out of `body`: Xcode could not type-check it there in time.
+    @ViewBuilder private func roundField(_ draft: Draft, _ element: Binding<BoxElement>) -> some View {
+        if draft.element.kind == .column || draft.element.kind.isRun {
+            Toggle("Round", isOn: Binding(get: { element.wrappedValue.isRound }, set: { round in
+                var e = element.wrappedValue
+                e.section = round ? .round : .rectangular
+                if round { e[.diameter] = e.thickness > 0 ? e.thickness : max(e.length, e.height) }
+                element.wrappedValue = e
+            }))
+            .toggleStyle(SquareToggleStyle())
+        }
+    }
+
+    @ViewBuilder private func sizeFields(_ draft: Draft, _ element: Binding<BoxElement>) -> some View {
+        ForEach(ElementSize.fields(for: draft.element), id: \.field) { size in
+            dimension(size.title, Binding(get: { element.wrappedValue[size.field] }, set: { value in
+                element.wrappedValue = resized(element.wrappedValue, size.field, to: value)
+            }))
+        }
+    }
+
+    @ViewBuilder private func riseField(_ draft: Draft, _ element: Binding<BoxElement>) -> some View {
+        if draft.element.kind.isRun {
+            HStack {
+                Text("Rise (degrees, 90 = straight up)")
+                Spacer()
+                TextField("Rise", value: Binding(get: { element.wrappedValue.pitch ?? 0 }, set: { v in
+                    if v.isFinite, abs(v) <= 90 { element.wrappedValue.pitch = v == 0 ? nil : v }
+                }), format: .number.precision(.fractionLength(0...2)))
+                .keyboardType(.numbersAndPunctuation).multilineTextAlignment(.trailing)
+            }
+        }
+    }
+
+    @ViewBuilder private func placeFields(_ element: Binding<BoxElement>) -> some View {
+        dimension("Center X", element.center.x)
+        dimension("Center Y", element.center.y)
+        dimension(floor == nil ? "Bottom (0 = phone height at the start)" : "Bottom above the floor",
+                  Binding(get: { element.wrappedValue.bottom - (floor ?? 0) }, set: { value in
+            element.wrappedValue.center.z += value + (floor ?? 0) - element.wrappedValue.bottom
+        }))
+    }
+
+    @ViewBuilder private func rotationField(_ element: Binding<BoxElement>) -> some View {
+        HStack {
+            Text("Rotation (degrees)")
+            Spacer()
+            TextField("Angle", value: Binding(get: {
+                atan2(element.wrappedValue.xAxis.y, element.wrappedValue.xAxis.x) * 180 / Double.pi
+            }, set: { degrees in
+                guard degrees.isFinite else { return }
+                let radians = degrees * Double.pi / 180
+                element.wrappedValue.xAxis = Vec3(cos(radians), sin(radians), 0)
+            }), format: .number.precision(.fractionLength(1)))
+            .keyboardType(.numbersAndPunctuation).multilineTextAlignment(.trailing)
+        }
+    }
+
+    @ViewBuilder private func noteFields(_ draft: Draft, _ element: Binding<BoxElement>) -> some View {
+        if let confidence = draft.element.confidence {
+            Text(confidence).font(.footnote).foregroundStyle(Theme.sub)
+        }
+        if draft.element.kind == .wall, draft.element.thickness > 0.005,
+           draft.element.confidence?.contains(PlanTools.assumedThicknessNote) == true {
+            Button("Confirm independently measured thickness") {
+                element.wrappedValue = withMeasuredThickness(element.wrappedValue)
+            }.buttonStyle(.secondaryAction)
+        }
+    }
+
+    /// Replaces the note about an assumed wall thickness.
     private func withMeasuredThickness(_ element: BoxElement) -> BoxElement {
         var measured = element
         let notes: [String] = (element.confidence ?? "").components(separatedBy: "; ")
@@ -225,6 +256,40 @@ struct ElementReviewView: View {
         kept.append("Wall thickness independently measured by operator")
         measured.confidence = kept.joined(separator: "; ")
         return measured
+    }
+
+    private func detailsSection(_ draft: Draft, _ element: Binding<BoxElement>) -> some View {
+        Section {
+            Group {
+                detailField("Mark, for example B1", element, \.mark)
+                detailField("Level or floor", element, \.level)
+                detailField("Material", element, \.material)
+                if [.duct, .pipe, .cableTray, .equipment, .fireProtection].contains(draft.element.kind) {
+                    detailField("System, for example chilled water", element, \.system)
+                }
+                detailField("Condition", element, \.condition)
+                detailField("Note", element, \.note)
+            }
+            .premiumRow()
+            HStack {
+                reviewButton("Confirmed", .confirmed, element)
+                reviewButton("Leave out", .leftOut, element)
+            }
+            .premiumRow(separator: .hidden)
+            Text(draft.element.isLeftOut ? "Left out of drawings, BIM and reports. It stays in this list."
+                 : "Confirm what you checked on site. An element you leave out can come back at any time.")
+                .font(.footnote).foregroundStyle(Theme.sub).premiumRow(separator: .hidden)
+            Button("Make a copy", systemImage: "plus.square.on.square") { duplicate(draft) }
+                .buttonStyle(.secondaryAction).premiumRow(separator: .hidden)
+        } header: { SectionTitle("Details") }
+    }
+
+    private var saveSection: some View {
+        Section {
+            Button(dirty ? "Save corrected layout" : saved ? "Saved" : "No changes") { save() }
+                .buttonStyle(.primaryAction).disabled(!dirty).premiumRow(separator: .hidden)
+            if let error { Text(error).font(.footnote).foregroundStyle(Theme.redText).premiumRow(separator: .hidden) }
+        }
     }
 
     private func detail(_ draft: Draft) -> String {

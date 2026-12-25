@@ -444,6 +444,18 @@ final class PlanFormatTests: XCTestCase {
         XCTAssertEqual(first, second, "an element that was moved is still the same element")
     }
 
+    func testRoomsAreInTheModelAndOnThePlan() {
+        let walls = PlanTools.solidWalls(room())
+        let ifc = IFCWriter.build(elements: walls, projectName: "T", fileName: "t.ifc"), dxf = PlanDrawing.dxf(walls)
+        XCTAssertEqual(count("IFCSPACE", in: ifc), 1)
+        XCTAssertTrue(ifc.contains("IFCQUANTITYAREA('NetFloorArea',$,$,12.000000,$)"), "4 x 3 m between the wall faces")
+        XCTAssertTrue(dxf.contains("\n12.00 m2\n"))
+        // One side missing: no room, so no area that somebody could rely on.
+        let open = walls.filter { $0.name != "E" }
+        XCTAssertEqual(count("IFCSPACE", in: IFCWriter.build(elements: open, projectName: "T", fileName: "t.ifc")), 0)
+        XCTAssertFalse(PlanDrawing.dxf(open).contains(" m2"))
+    }
+
     func testDXFDrawsRoundAndSlopingElementsAtTheirRealSize() {
         let dxf = PlanDrawing.dxf(hard)
         XCTAssertEqual(dxf.components(separatedBy: "\nAcDbCircle\n").count - 1, 3, "column and two risers")

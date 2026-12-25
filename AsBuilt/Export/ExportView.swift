@@ -46,6 +46,7 @@ struct ExportView: View {
         return [item(.pdf, "doc.text", "Report for my client", "PDF with your logo and the accuracy", ""),
                 item(.dxf, "square.split.bottomrightquarter", "Floor plan for AutoCAD", "DXF", noElements, needs: elements),
                 item(.ifc, "building.2", "Model for Revit or ArchiCAD", "IFC", noElements, needs: elements),
+                item(.tables, "tablecells", "Lists of rooms and elements", "Excel", noElements, needs: elements),
                 item(.e57, "circle.grid.3x3", "Point cloud for ReCap or CloudCompare", "E57", noPoints),
                 item(.obj, "cube", "3D model for Blender or Rhino", "OBJ", noSurface),
                 item(apple, "iphone", "3D model for iPhone or Mac", "USDZ", noSurface),
@@ -110,16 +111,15 @@ struct ExportView: View {
         .sheet(isPresented: $shareFiles) { ShareSheet(items: files.map { $0 as Any }) }
     }
 
-    /// What the report will say when the scan is not checked well enough. The rules are those of `ReportBuilder`.
+    /// What the report will say when the scan is not checked well enough. The rules are those of the report.
     private var reportWarning: String? {
-        guard let r = store.checkup(for: scan, in: project)?.result else {
-            return "This scan is not checked yet. The report will say that its accuracy is not known. Use Check the accuracy first."
+        let check = store.checkup(for: scan, in: project), refs = store.references(for: project)
+        switch CheckStatus.of(check, refs) {
+        case .notChecked: return "This scan is not checked yet. The report will say that its accuracy is not known. Use Check the accuracy first."
+        case .hold: return "Some distances do not match. The report will say so and give no accuracy."
+        case .preliminary: return "The report will call this check preliminary. To change that: \(CheckStatus.missing(check, refs).joined(separator: ", "))."
+        case .checked: return nil
         }
-        if r.isHeld { return "Some distances do not match. The report will say so and give no accuracy." }
-        let refs = store.references(for: project)
-        let missing = [r.isEnough ? nil : "check at least 3 distances", refs.meter == nil ? "choose your measuring tool" : nil,
-                       refs.selfTestPassed ? nil : "test your tool"].compactMap { $0 }
-        return missing.isEmpty ? nil : "The report will call this check preliminary. To change that: \(missing.joined(separator: ", "))."
     }
 
     // MARK: Parts

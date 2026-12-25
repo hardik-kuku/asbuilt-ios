@@ -8,9 +8,9 @@ extension BoxElement {
             ?? JSONIO.read([BoxElement].self, from: dir.appendingPathComponent("elements.json"))
     }
 
-    /// The layout without the elements the user left out, for files and reports.
+    /// The layout for files and reports: without the elements the user left out, and without those outside the scan area.
     static func approved(in dir: URL) -> [BoxElement]? {
-        layout(in: dir).map { list in withIDs(list).filter { !$0.isLeftOut } }
+        layout(in: dir).map { list in inside(withIDs(list).filter { !$0.isLeftOut }, ScanArea.region(in: dir)) }
     }
 }
 

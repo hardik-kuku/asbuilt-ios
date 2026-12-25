@@ -1,7 +1,7 @@
 import SwiftUI
 import AsBuiltCore
 
-/// Full-screen 3D view of a saved scan: rotate, move, measure, elements, section cut and layers.
+/// Full-screen 3D view of a saved scan: rotate, move, measure, elements, section cut, scan area and layers.
 /// The scan files never change. Changed elements are saved beside the captured ones, only when the user taps Save.
 struct ScanViewer: View {
     let dir: URL
@@ -27,6 +27,8 @@ struct ScanViewer: View {
     @State private var editing = false
     @State private var confirmClose = false
     @State private var saveError: String?
+    @State private var side = ScanArea.Side.left
+    @State private var areaError: String?
 
     private var cloudURL: URL { dir.appendingPathComponent("fused.ply") }
 
@@ -51,7 +53,12 @@ struct ScanViewer: View {
         }
         .background(Theme.bg.ignoresSafeArea())
         .task { await load() }
-        .onChange(of: model.tool) { _, tool in if tool == .measure { loadFull() } }
+        .onChange(of: model.tool) { old, tool in
+            if tool == .measure { loadFull() }
+            if tool == .area { showSide(side) }
+            // A box that was not saved is not kept.
+            if old == .area { loadArea() }
+        }
         // Every point is only needed for measuring, and can be read again.
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
             if model.tool != .measure, !loadingFull { full = nil }
@@ -129,6 +136,7 @@ struct ScanViewer: View {
             case .measure: measurePanel
             case .elements: elementsPanel
             case .section: sectionPanel
+            case .area: areaPanel
             case .layers: layersPanel
             }
         }
@@ -249,6 +257,75 @@ struct ScanViewer: View {
         }
     }
 
+    // MARK: Area
+
+    @ViewBuilder private var areaPanel: some View {
+        if let area = model.area {
+            let saved = area.region == model.region
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text(area.isWhole ? "Whole scan" : "Scan area").font(.headline)
+                    Spacer()
+                    Text(area.size.map { Fmt.measurement($0, units: units == "imperial" ? "imperial" : "metric") }.joined(separator: " × "))
+                        .font(.footnote.weight(.medium).monospacedDigit())
+                }
+                .foregroundStyle(Theme.ink)
+                ChoiceBar(label: "Side of the box", options: ScanArea.Side.allCases.map { ($0, $0.rawValue) },
+                          selection: Binding(get: { side }, set: { side = $0; showSide($0) }))
+                if let range = area.range(side) {
+                    Slider(value: Binding(get: { min(range.upperBound, max(range.lowerBound, area[side])) }, set: { v in
+                        var a = area
+                        a.move(side, to: v)
+                        model.setArea(a, moving: side)
+                    }), in: range)
+                    .tint(Theme.red).accessibilityLabel("\(side.rawValue) side")
+                }
+                HStack(spacing: 8) {
+                    Button("Whole scan") {
+                        var a = area
+                        a.reset()
+                        model.setArea(a, moving: side)
+                    }
+                    .buttonStyle(.secondaryAction).disabled(area.isWhole)
+                    Button(saved ? "In use" : "Use this area") { saveArea(area) }.buttonStyle(.primaryAction).disabled(saved)
+                }
+                Text(areaError ?? "Move the sides to leave out what does not belong to the job, for example the next building. The scan itself stays complete."
+                     + (ScanArea.limitsFiles ? "" : " Files that you export still contain everything."))
+                    .font(.footnote).foregroundStyle(areaError == nil ? Theme.sub : Theme.redText)
+            }
+        } else { hint("No area can be set", "The scan has too few points.") }
+    }
+
+    /// Looks at the box from where the side moves left and right, or up and down.
+    private func showSide(_ s: ScanArea.Side) {
+        model.setArea(model.area, moving: s)
+        model.go(to: s.axis == 2 ? .front : .top)
+    }
+
+    private func loadArea() {
+        guard let d = model.data else { return }
+        areaError = nil
+        let region = ScanArea.region(in: dir)
+        if model.area == nil {
+            let p = d.cloud.positions
+            model.setArea(ScanArea(angle: -d.layers.yaw, points: (0..<d.cloud.count).lazy.map { Vec3(Double(p[3 * $0]), Double(p[3 * $0 + 1]), Double(p[3 * $0 + 2])).zUp }))
+        }
+        if var box = model.area {
+            box.reset()
+            if let region, !box.take(region) { areaError = "This scan has an area of another shape. A new box replaces it." }
+            model.setArea(box)
+        }
+        model.use(region)
+    }
+
+    private func saveArea(_ a: ScanArea) {
+        do {
+            try a.save(to: dir)
+            areaError = nil
+            model.use(a.region)
+        } catch { areaError = "The area was not saved: \(error.localizedDescription)" }
+    }
+
     private var layersPanel: some View {
         VStack(alignment: .leading, spacing: 8) {
             if kind != .object {
@@ -287,6 +364,7 @@ struct ScanViewer: View {
             }.value
             model.photoColour = photoColour
             model.show(d)
+            loadArea()
             edits = ElementEdits.load(dir)
             show()
             model.tool = startTool
@@ -320,11 +398,14 @@ struct ScanViewer: View {
         guard model.tool == .measure, let cloud = full, let layers = model.data?.layers, !busy, picks.count < 2 else { return }
         busy = true
         note = ""
-        let radius = kind.patchRadius, first = picks.first, planes = surfaces, hidden = model.hidden, cutY = model.cutY
+        let radius = kind.patchRadius, first = picks.first, planes = surfaces, hidden = model.hidden, cutY = model.cutY, region = model.region
         Task { @MainActor in
             let out = await Task.detached { () -> (PickResult, ScanDistance?)? in
                 guard let hit = PointPicker.pick(in: cloud, origin: origin, direction: direction,
-                                                 isVisible: { layers.isVisible(x: $0, y: $1, z: $2, hidden: hidden, cutY: cutY) }) else { return nil }
+                                                 isVisible: { x, y, z in
+                                                     layers.isVisible(x: x, y: y, z: z, hidden: hidden, cutY: cutY)
+                                                         && region?.contains(Vec3(Double(x), Double(y), Double(z)).zUp) ?? true
+                                                 }) else { return nil }
                 let pick = Measurer.pick(at: hit, in: cloud, radius: radius)
                 return (pick, first.map { Measurer.distance($0, pick, allowPlanes: planes) })
             }.value

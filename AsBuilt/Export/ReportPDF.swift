@@ -216,12 +216,20 @@ final class ReportPDF {
                 cg.restoreGState()
             }
         }
+        let rooms = RoomFinder.rooms(in: elements)
+        for r in rooms {
+            let p = r.labelPoint, at = at(Vec3(p.x, p.y, 0))
+            let label = NSAttributedString(string: "\(r.name)\n\(String(format: "%.2f m²", r.area))", attributes: attributes(8.5, .semibold, navy, align: .center))
+            let s = label.size()
+            label.draw(in: CGRect(x: at.x - s.width / 2, y: at.y - s.height / 2, width: s.width + 1, height: s.height + 1))
+        }
         y = box.maxY + 8
         let assumed = shown.contains { $0.kind == .wall && $0.isThicknessAssumed }
         let edited = dir.appendingPathComponent("elements-edited.json").isReachable && ElementEdits.warning(dir) == nil
         var caption = "Lengths in metres from the scan" + (edited ? " and manual edits" : "") + ", not to a fixed scale. Overhead or added elements are dashed red."
         let unchecked = shown.filter(\.isUnchecked).count
         if unchecked > 0 { caption += " \(unchecked) of the elements were found by the app and not checked by a person (marked ?)." }
+        if !rooms.isEmpty { caption += " Room areas are between the scanned wall faces." }
         if assumed { caption += " Wall thickness was not observed and is drawn at an assumed value." }
         if anyHidden { caption += " Light parts of a wall were hidden from the scanner; their position was not measured." }
         text(caption, 9, colour: grey, gap: 14)
@@ -294,6 +302,7 @@ final class ReportPDF {
         text("\(s.createdAt.formatted(date: .long, time: .shortened)) · \(s.device) (\(s.deviceModel)), iOS \(s.iosVersion)", 10)
         text("\(s.passCount) passes · \(s.pointCount.formatted()) points · \(s.triangleCount.formatted()) triangles"
              + (s.voxelSize.map { " · point spacing \(Fmt.mm($0))" } ?? "") + (s.maxDepth.map { " · range limit \(Fmt.m($0))" } ?? ""), 10)
+        if let area = ReportBuilder.areaLine(c) { text(area, 10) }
         if let lines = ReportBuilder.repeatPassLines(c) {
             y += 8
             text("Repeat passes", 15, .bold, navy, kern: -0.3, gap: 6)

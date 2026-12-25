@@ -3,7 +3,7 @@ import SceneKit
 import AsBuiltCore
 
 enum ViewerTool: String, CaseIterable, Identifiable {
-    case rotate, move, measure, elements, section, layers
+    case rotate, move, measure, elements, section, area, layers
     var id: String { rawValue }
     var title: String { rawValue.capitalized }
     var icon: String {
@@ -13,6 +13,7 @@ enum ViewerTool: String, CaseIterable, Identifiable {
         case .measure: return "ruler"
         case .elements: return "cube"
         case .section: return "square.split.1x2"
+        case .area: return "crop"
         case .layers: return "square.3.layers.3d"
         }
     }
@@ -68,7 +69,14 @@ struct ViewerCloud: @unchecked Sendable {
 @MainActor
 final class ViewerModel: ObservableObject {
     @Published private(set) var data: ViewerCloud?
-    @Published var tool: ViewerTool = .rotate { didSet { drawElements() } }
+    @Published var tool: ViewerTool = .rotate {
+        didSet {
+            drawElements()
+            drawArea()
+            // While the box is set, everything is shown, so that you see what it leaves out.
+            if (tool == .area) != (oldValue == .area) { applyRegion() }
+        }
+    }
     @Published private(set) var standard: StandardView? = .threeD
     @Published var hidden: Set<CloudLayers.Layer> = [] { didSet { applyVisibility() } }
     /// Height (capture frame, metres) above which points are hidden.
@@ -78,11 +86,19 @@ final class ViewerModel: ObservableObject {
     @Published private(set) var elements: [BoxElement] = []
     @Published private(set) var selected: UUID?
 
+    /// The box that is being set, its side that moves, and the area that is in use.
+    @Published private(set) var area: ScanArea?
+    @Published private(set) var region: ScanRegion?
+    private var side: ScanArea.Side?
+
     let scene = SCNScene()
     let cameraNode = SCNNode()
     weak var view: SCNView?
     private let markerRoot = SCNNode()
     private let elementRoot = SCNNode()
+    private let areaRoot = SCNNode()
+    /// Which points are inside the area, per layer. Counts up so that an old answer is not used.
+    private var filterRun = 0
     private var layerNodes: [(layer: CloudLayers.Layer, node: SCNNode, element: SCNGeometryElement, photo: SCNGeometry, plain: SCNGeometry, heights: [Float])] = []
     private var markers: [Vec3] = []
     private var dark = false
@@ -102,18 +118,28 @@ final class ViewerModel: ObservableObject {
         cameraNode.camera?.projectionDirection = .vertical
         scene.rootNode.addChildNode(cameraNode)
         scene.rootNode.addChildNode(elementRoot)
+        scene.rootNode.addChildNode(areaRoot)
         scene.rootNode.addChildNode(markerRoot)
     }
 
     func show(_ d: ViewerCloud) {
         data = d
+        build(d.sorted)
+        // Open with the inside visible; Layers shows that the ceiling is off.
+        hidden = d.layers.ceilingY == nil ? [] : [.ceiling]
+        go(to: .threeD, animated: false)
+    }
+
+    /// Points of each layer, sorted by height.
+    private func build(_ parts: [(layer: CloudLayers.Layer, indices: [UInt32], heights: [Float])]) {
+        guard let d = data else { return }
         layerNodes.forEach { $0.node.removeFromParentNode() }
         layerNodes = []
         let n = d.cloud.count
         let vs = SCNGeometrySource(data: d.cloud.positions.withUnsafeBytes { Data($0) }, semantic: .vertex, vectorCount: n,
                                    usesFloatComponents: true, componentsPerVector: 3, bytesPerComponent: 4, dataOffset: 0, dataStride: 12)
         let cs = CloudColours.source(d.cloud.colors)
-        for part in d.sorted where !part.indices.isEmpty {
+        for part in parts where !part.indices.isEmpty {
             let el = SCNGeometryElement(data: part.indices.withUnsafeBytes { Data($0) }, primitiveType: .point,
                                         primitiveCount: part.indices.count, bytesPerIndex: 4)
             el.pointSize = 3
@@ -127,11 +153,72 @@ final class ViewerModel: ObservableObject {
             scene.rootNode.addChildNode(node)
             layerNodes.append((part.layer, node, el, photo, plain, part.heights))
         }
-        // Open with the inside visible; Layers shows that the ceiling is off.
-        hidden = d.layers.ceilingY == nil ? [] : [.ceiling]
         applyColours()
         applyVisibility()
-        go(to: .threeD, animated: false)
+    }
+
+    // MARK: Area
+
+    func setArea(_ a: ScanArea?, moving s: ScanArea.Side? = nil) {
+        area = a
+        side = s
+        drawArea()
+    }
+
+    /// Points outside are not shown and cannot be measured. The scan file does not change.
+    func use(_ r: ScanRegion?) {
+        guard r != region else { return }
+        region = r
+        if tool != .area { applyRegion() }
+    }
+
+    private func applyRegion() {
+        guard let d = data else { return }
+        filterRun += 1
+        let run = filterRun
+        guard tool != .area, let region else { return build(d.sorted) }
+        Task { @MainActor in
+            let inside = await Task.detached { () -> [(layer: CloudLayers.Layer, indices: [UInt32], heights: [Float])] in
+                d.sorted.map { part in
+                    var indices: [UInt32] = [], heights: [Float] = []
+                    for (i, h) in zip(part.indices, part.heights) {
+                        let k = 3 * Int(i)
+                        let p = Vec3(Double(d.cloud.positions[k]), Double(d.cloud.positions[k + 1]), Double(d.cloud.positions[k + 2]))
+                        if region.contains(p.zUp) { indices.append(i); heights.append(h) }
+                    }
+                    return (layer: part.layer, indices: indices, heights: heights)
+                }
+            }.value
+            if run == filterRun { build(inside) }
+        }
+    }
+
+    private func drawArea() {
+        areaRoot.childNodes.forEach { $0.removeFromParentNode() }
+        guard tool == .area, let area else { return }
+        let source = SCNGeometrySource(vertices: area.corners.map { p in
+            let q = p.yUp
+            return SCNVector3(Float(q.x), Float(q.y), Float(q.z))
+        })
+        func add(_ indices: [UInt32], _ type: SCNGeometryPrimitiveType, _ opacity: CGFloat) {
+            let g = SCNGeometry(sources: [source], elements: [SCNGeometryElement(indices: indices, primitiveType: type)])
+            let m = SCNMaterial()
+            m.lightingModel = .constant
+            m.diffuse.contents = Theme.hex(0xDA483B)
+            m.transparency = opacity
+            m.isDoubleSided = true
+            m.readsFromDepthBuffer = false
+            m.writesToDepthBuffer = false
+            g.materials = [m]
+            let node = SCNNode(geometry: g)
+            node.renderingOrder = 15
+            areaRoot.addChildNode(node)
+        }
+        add(ScanArea.edges, .line, 1)
+        if let side {
+            let f = ScanArea.face(side).map(UInt32.init)
+            add([f[0], f[1], f[2], f[0], f[2], f[3]], .triangles, 0.25)
+        }
     }
 
     // MARK: Camera

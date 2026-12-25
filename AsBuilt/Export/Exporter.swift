@@ -93,28 +93,42 @@ enum Exporter {
         try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
         let base = "\(FileNames.safe(c.projectName))_\(c.scan.kind.shortName)_\(FileNames.stamp(c.scan.createdAt))"
         var cloudCache: PointCloud?, meshCache: Mesh?, unreviewedMeshCache: Mesh?, wallsCache: WallReview.Comparison?
+        /// What the user wants of the scan. The scan files themselves stay complete.
+        let area = ScanArea.region(in: scanDir)
+        func wanted(_ c: PointCloud) throws -> PointCloud {
+            let kept = c.inside(area)
+            guard area == nil || !kept.isEmpty else { throw ExportError(message: "Nothing of it lies inside the scan area") }
+            return kept
+        }
+        func wanted(_ m: Mesh) throws -> Mesh {
+            let kept = m.inside(area)
+            guard area == nil || !kept.isEmpty else { throw ExportError(message: "Nothing of it lies inside the scan area") }
+            return kept
+        }
         func cloud() throws -> PointCloud {
             if let cloudCache { return cloudCache }
-            let p = try PLY.readPointCloud(Data(contentsOf: scanDir.appendingPathComponent("fused.ply")))
+            let p = try wanted(PLY.readPointCloud(Data(contentsOf: scanDir.appendingPathComponent("fused.ply"))))
             cloudCache = p
             return p
         }
         func mesh() throws -> Mesh {
             if let meshCache { return meshCache }
-            let m = try MeshIO.decode(Data(contentsOf: scanDir.appendingPathComponent("mesh.bin")))
+            let m = try wanted(MeshIO.decode(Data(contentsOf: scanDir.appendingPathComponent("mesh.bin"))))
             meshCache = m
             return m
         }
         func unreviewedMesh() throws -> Mesh {
             if let unreviewedMeshCache { return unreviewedMeshCache }
-            let m = try MeshIO.decode(Data(contentsOf: scanDir.appendingPathComponent("unreviewed-mesh.bin")))
+            let m = try wanted(MeshIO.decode(Data(contentsOf: scanDir.appendingPathComponent("unreviewed-mesh.bin"))))
             unreviewedMeshCache = m
             return m
         }
         /// The layout with what the LiDAR saw at each wall. Scans without that evidence have no findings.
         func walls() throws -> WallReview.Comparison {
             if let wallsCache { return wallsCache }
-            guard let e = BoxElement.approved(in: scanDir) else { throw ExportError(message: "elements.json missing") }
+            guard let e = BoxElement.approved(in: scanDir), !e.isEmpty else {
+                throw ExportError(message: area == nil ? "This scan has no elements" : "No element lies inside the scan area")
+            }
             let w = WallReview.load(scanDir) ?? WallReview.Comparison(elements: e, findings: e.map { _ in nil })
             wallsCache = w
             return w
@@ -165,6 +179,8 @@ enum Exporter {
                 let w = try walls()
                 try write(Data(PlanDrawing.dxf(w.elements, unseen: w.findings.map { $0?.unseen ?? [] }).utf8), "_plan.dxf")
             case .usdzModel:
+                // Apple's file is one piece and cannot be cut here.
+                guard area == nil else { throw ExportError(message: "Apple's model always holds the whole scan. Choose the USDZ mesh, or take the scan area away.") }
                 let src = ["room.usdz", "model.usdz"].map { scanDir.appendingPathComponent($0) }
                     .first { FileManager.default.fileExists(atPath: $0.path) }
                 if let src {
@@ -191,7 +207,12 @@ enum Exporter {
             case .unreviewedPasses:
                 for source in ExportFormat.heldPassFiles(in: scanDir) {
                     let u = out.appendingPathComponent(base + "_UNREVIEWED_" + source.lastPathComponent)
-                    try FileManager.default.copyItem(at: source, to: u)
+                    if area == nil { try FileManager.default.copyItem(at: source, to: u) }
+                    else {
+                        let kept = try PLY.readPointCloud(Data(contentsOf: source)).inside(area)
+                        if kept.isEmpty { continue }
+                        try PLY.pointCloud(kept).write(to: u, options: .atomic)
+                    }
                     try recordFile(u)
                 }
             }
