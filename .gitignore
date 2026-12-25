@@ -9,3 +9,5 @@ build/
 Payload/
 *.ipa
 /AsBuilt/Info.plist
+/Packages/AsBuiltCore/Info.plist
+/Packages/AsBuiltCore/DXF-R2000-template.dxf

@@ -162,7 +162,7 @@ final class SimulatedScanTests: XCTestCase {
             change(&found)
             return DetectionMatch.compare(found, with: answers, kind: kind).map(\.verdict)
         }
-        // Walls 0 to 3 and 11, beams 4 and 5, columns 6 to 8 of which 7 is round.
+        // Walls 0 to 3 and 9, beams 4 and 5, columns 6 to 8 of which 7 is round.
         XCTAssertEqual(verdicts(.wall) { _ in }, [.good, .good, .good, .good, .good])
         XCTAssertEqual(verdicts(.beam) { $0[4].thickness += 0.029 }, [.good, .good])
         XCTAssertEqual(verdicts(.beam) { $0[4].thickness += 0.031 }, [.wrongSize, .good])
@@ -182,7 +182,7 @@ final class SimulatedScanTests: XCTestCase {
         }, [.good, .good, .good], "either side of a column may be its length")
         XCTAssertEqual(verdicts(.column) { $0[7].isRound = false }, [.good, .wrongSize, .good])
         XCTAssertEqual(verdicts(.column) { $0.remove(at: 7) }, [.good, .missed, .good])
-        XCTAssertEqual(verdicts(.wall) { $0[11].thickness = 0 }, [.good, .good, .good, .good, .wrongSize])
+        XCTAssertEqual(verdicts(.wall) { $0[9].thickness = 0 }, [.good, .good, .good, .good, .wrongSize])
         XCTAssertEqual(verdicts(.wall) { $0[0].height -= 0.5 }, [.wrongSize, .good, .good, .good, .good])
         XCTAssertEqual(verdicts(.wall) { found in
             found[0].height -= 0.5

@@ -9,7 +9,7 @@ struct ExportError: LocalizedError {
 }
 
 enum ExportFormat: String, CaseIterable, Identifiable, Sendable {
-    case plyCloud, las, e57, pts, xyz, csv, glbPoints, plyMesh, obj, stl, glbMesh, usdzMesh, ifc, dxf, usdzModel, pdf, json
+    case plyCloud, las, e57, pts, xyz, csv, glbPoints, plyMesh, obj, stl, glbMesh, usdzMesh, ifc, dxf, usdzModel, pdf, json, tables, tablesCSV
     case unreviewedPLY, unreviewedOBJ, unreviewedSTL, unreviewedGLB, unreviewedUSDZ, unreviewedPasses
     var id: String { rawValue }
 
@@ -32,6 +32,8 @@ enum ExportFormat: String, CaseIterable, Identifiable, Sendable {
         case .usdzModel: "USDZ model (RoomPlan / Object Capture)"
         case .pdf: "PDF accuracy report"
         case .json: "JSON report (all data)"
+        case .tables: "Room and element lists · Excel"
+        case .tablesCSV: "Room and element lists (CSV)"
         case .unreviewedPLY: "Unreviewed PLY mesh"
         case .unreviewedOBJ: "Unreviewed OBJ mesh"
         case .unreviewedSTL: "Unreviewed STL mesh (millimetres)"
@@ -46,7 +48,7 @@ enum ExportFormat: String, CaseIterable, Identifiable, Sendable {
         case .plyCloud, .las, .e57, .pts, .xyz, .csv, .glbPoints: "Point cloud"
         case .plyMesh, .obj, .stl, .glbMesh, .usdzMesh, .usdzModel: "Mesh / model"
         case .ifc, .dxf: "BIM / CAD"
-        case .pdf, .json: "Report"
+        case .pdf, .json, .tables, .tablesCSV: "Report"
         case .unreviewedPLY, .unreviewedOBJ, .unreviewedSTL, .unreviewedGLB, .unreviewedUSDZ, .unreviewedPasses: "Unreviewed capture"
         }
     }
@@ -57,7 +59,7 @@ enum ExportFormat: String, CaseIterable, Identifiable, Sendable {
         switch group {
         case "Point cloud": return has("fused.ply")
         case "BIM / CAD": return has("elements-edited.json") || has("elements.json")
-        case "Report": return true
+        case "Report": return self == .pdf || self == .json || has("elements-edited.json") || has("elements.json")
         case "Unreviewed capture":
             if self == .unreviewedPasses { return !Self.heldPassFiles(in: dir).isEmpty }
             return has("unreviewed-mesh.bin")
@@ -117,6 +119,13 @@ enum Exporter {
             wallsCache = w
             return w
         }
+        func lists() throws -> [ScheduleTable] {
+            let elements = try walls().elements
+            let imperial = UserDefaults.standard.string(forKey: "measurementUnits") == "imperial"
+            let made = Schedule.tables(elements: elements, rooms: RoomFinder.rooms(in: elements), units: imperial ? .imperial : .metric)
+            guard !made.isEmpty else { throw ExportError(message: "This scan has no elements to list") }
+            return made
+        }
         var urls: [URL] = []
         var errors: [String] = []
         func recordFile(_ u: URL) throws {
@@ -165,6 +174,12 @@ enum Exporter {
                 } else { throw ExportError(message: "Source USDZ is missing") }
             case .pdf: try write(ReportBuilder.pdf(c), "_report.pdf")
             case .json: try write(JSONIO.encoder().encode(ReportBuilder.data(c)), "_report.json")
+            case .tables:
+                let u = out.appendingPathComponent(base + "_lists.xlsx")
+                try Workbook.write(lists(), title: c.projectName, to: u)
+                try recordFile(u)
+            case .tablesCSV:
+                for t in try lists() { try write(t.csv(), "_\(FileNames.safe(t.title)).csv") }
             case .unreviewedPLY: try write(PLY.mesh(unreviewedMesh()), "_UNREVIEWED_mesh.ply")
             case .unreviewedOBJ: try write(OBJ.mesh(unreviewedMesh(), name: base + "_UNREVIEWED"), "_UNREVIEWED_mesh.obj")
             case .unreviewedSTL: try write(STL.binary(unreviewedMesh()), "_UNREVIEWED_mesh_mm.stl")

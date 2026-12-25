@@ -295,9 +295,7 @@ enum ObjectHint {
             (.outOfFieldOfView, "The object is outside the picture. Aim at its middle."),
             (.environmentLowLight, "Low light lowers the quality. Add soft, even light.")
         ]
-        if #available(iOS 17.4, *) {
-            list.append((.objectNotDetected, "Object not found by itself. Drag the box until it fits your object."))
-        }
+        if #available(iOS 17.4, *) { list.append((.objectNotDetected, "Object not found by itself. Drag the box until it fits your object.")) }
         list.append((.overCapturing, "This iPhone cannot use more photos. Build the model now."))
         return list
     }

@@ -150,10 +150,7 @@ struct ElementReviewView: View {
                     if draft.element.kind == .wall, draft.element.thickness > 0.005,
                        draft.element.confidence?.contains(PlanTools.assumedThicknessNote) == true {
                         Button("Confirm independently measured thickness") {
-                            var measured = element.wrappedValue
-                            let kept = (measured.confidence ?? "").components(separatedBy: "; ").filter { !$0.contains(PlanTools.assumedThicknessNote) }
-                            measured.confidence = (kept + ["Wall thickness independently measured by operator"]).joined(separator: "; ")
-                            element.wrappedValue = measured
+                            element.wrappedValue = withMeasuredThickness(element.wrappedValue)
                         }.buttonStyle(.secondaryAction)
                     }
                     }
@@ -218,6 +215,16 @@ struct ElementReviewView: View {
         } message: { Text("Your corrections on this screen are replaced by the original elements. Undo brings them back until you leave. Nothing changes in the files until you save.") }
         .onChange(of: elements) { _, _ in saved = false }
         .task(id: elements) { await compare() }
+    }
+
+    /// Replaces the note about an assumed wall thickness. Kept out of `body`: Xcode could not type-check it there in time.
+    private func withMeasuredThickness(_ element: BoxElement) -> BoxElement {
+        var measured = element
+        let notes: [String] = (element.confidence ?? "").components(separatedBy: "; ")
+        var kept: [String] = notes.filter { (note: String) -> Bool in !note.contains(PlanTools.assumedThicknessNote) }
+        kept.append("Wall thickness independently measured by operator")
+        measured.confidence = kept.joined(separator: "; ")
+        return measured
     }
 
     private func detail(_ draft: Draft) -> String {
