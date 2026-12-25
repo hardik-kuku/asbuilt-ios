@@ -1,0 +1,64 @@
+name: Build unsigned IPA
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    container: swift:6.0
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - name: Core unit tests
+        run: cd Packages/AsBuiltCore && swift test -c release -Xswiftc -enable-testing
+
+  ipa:
+    runs-on: macos-26-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install XcodeGen (pinned release, checksum verified)
+        env:
+          XCODEGEN_VERSION: "2.49.1"
+          XCODEGEN_SHA256: "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b"
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/xcodegen.zip" \
+            "https://github.com/yonaskolb/XcodeGen/releases/download/$XCODEGEN_VERSION/xcodegen.zip"
+          echo "$XCODEGEN_SHA256  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
+      - name: Generate Xcode project
+        run: |
+          set -o pipefail
+          xcodegen generate 2>&1 | tee "$RUNNER_TEMP/xcodegen.log"
+          # Without its preset files XcodeGen only warns and would change the build settings.
+          if grep -qi "no .*settings found" "$RUNNER_TEMP/xcodegen.log"; then
+            echo "::error::XcodeGen did not find its setting presets"; exit 1
+          fi
+      - name: Build (no signing)
+        run: |
+          xcodebuild -project AsBuilt.xcodeproj -scheme AsBuilt -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+      - name: Package IPA
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/AsBuilt.app Payload/
+          zip -qry AsBuilt-unsigned.ipa Payload
+          unzip -tq AsBuilt-unsigned.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AsBuilt-unsigned
+          path: AsBuilt-unsigned.ipa
+          if-no-files-found: error
