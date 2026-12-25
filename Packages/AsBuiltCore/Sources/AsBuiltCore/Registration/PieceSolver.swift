@@ -304,8 +304,9 @@ private struct Equations {
     /// Pulls a body back towards its starting position.
     mutating func hold(_ k: Int, weight: Double, away: SIMD4<Double>) {
         for u in 0..<4 {
-            matrix[(4 * k + u) * size + 4 * k + u] += weight
-            right[4 * k + u] -= weight * away[u]
+            let row: Int = 4 * k + u
+            matrix[row * size + row] += weight
+            right[row] -= weight * away[u]
         }
     }
 

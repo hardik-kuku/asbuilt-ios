@@ -89,7 +89,31 @@ struct ReportContext: Sendable {
 enum Exporter {
     /// Writes the chosen formats into <scan>/Exports/<stamp>/ and returns the files.
     static func export(_ formats: [ExportFormat], scanDir: URL, context c: ReportContext) throws -> (urls: [URL], errors: [String]) {
-        let out = scanDir.appendingPathComponent("Exports/\(FileNames.stamp())_\(UUID().uuidString.prefix(6))", isDirectory: true)
+        let batch = "\(FileNames.stamp())_\(UUID().uuidString.prefix(6))"
+        // The field log shows which exports are complete. Names of the project stay out of it.
+        func note(written: Int, _ problems: [String]) {
+            let name = FileNames.safe(c.projectName)
+            let project = scanDir.deletingLastPathComponent().deletingLastPathComponent().lastPathComponent
+            var fields: [String: Any] = ["scan": Diagnostics.shortID(c.scan.folderName), "project": Diagnostics.shortID(project), "batch": batch]
+            fields["requested"] = formats.map(\.rawValue)
+            fields["written"] = written
+            fields["errors"] = problems.map { (text: String) -> String in
+                text.replacingOccurrences(of: c.projectName, with: "project").replacingOccurrences(of: name, with: "project")
+            }
+            Diagnostics.log("export_done", fields)
+        }
+        do {
+            let result = try writeFiles(formats, scanDir: scanDir, batch: batch, context: c)
+            note(written: result.urls.count, result.errors)
+            return result
+        } catch {
+            note(written: 0, [error.localizedDescription])
+            throw error
+        }
+    }
+
+    private static func writeFiles(_ formats: [ExportFormat], scanDir: URL, batch: String, context c: ReportContext) throws -> (urls: [URL], errors: [String]) {
+        let out = scanDir.appendingPathComponent("Exports/\(batch)", isDirectory: true)
         try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
         let base = "\(FileNames.safe(c.projectName))_\(c.scan.kind.shortName)_\(FileNames.stamp(c.scan.createdAt))"
         var cloudCache: PointCloud?, meshCache: Mesh?, unreviewedMeshCache: Mesh?, wallsCache: WallReview.Comparison?
@@ -205,6 +229,7 @@ enum Exporter {
                 try USDZWriter.write(unreviewedMesh(), to: u)
                 try recordFile(u)
             case .unreviewedPasses:
+                var written = 0
                 for source in ExportFormat.heldPassFiles(in: scanDir) {
                     let u = out.appendingPathComponent(base + "_UNREVIEWED_" + source.lastPathComponent)
                     if area == nil { try FileManager.default.copyItem(at: source, to: u) }
@@ -214,7 +239,9 @@ enum Exporter {
                         try PLY.pointCloud(kept).write(to: u, options: .atomic)
                     }
                     try recordFile(u)
+                    written += 1
                 }
+                if area != nil, written == 0 { throw ExportError(message: "Nothing of it lies inside the scan area") }
             }
             } catch {
                 errors.append("\(f.title.components(separatedBy: " · ").first ?? f.rawValue): \(error.localizedDescription)")

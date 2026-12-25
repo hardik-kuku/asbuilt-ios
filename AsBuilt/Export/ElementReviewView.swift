@@ -497,13 +497,43 @@ struct ElementReviewView: View {
         }
     }
 
+    /// Fits the outlines of all elements into the plan drawing.
+    private struct PlanView {
+        var middle = Vec3(0.5, 0.5, 0), scale = 1.0, size: CGSize
+
+        init(_ elements: [BoxElement], size: CGSize) {
+            self.size = size
+            var low = Vec3(Double.infinity, Double.infinity, 0), high = Vec3(-Double.infinity, -Double.infinity, 0)
+            for e in elements {
+                let half: Vec3 = e.planNormal * (e.thickness / 2)
+                for p in [e.planStart + half, e.planStart - half, e.planEnd + half, e.planEnd - half] as [Vec3] {
+                    low.x = min(low.x, p.x)
+                    low.y = min(low.y, p.y)
+                    high.x = max(high.x, p.x)
+                    high.y = max(high.y, p.y)
+                }
+            }
+            if elements.isEmpty {
+                low = Vec3(0, 0, 0)
+                high = Vec3(1, 1, 0)
+            }
+            middle = Vec3((low.x + high.x) / 2, (low.y + high.y) / 2, 0)
+            let width: Double = max(1, Double(size.width) - 56), height: Double = max(1, Double(size.height) - 56)
+            scale = min(width / max(0.25, high.x - low.x), height / max(0.25, high.y - low.y))
+        }
+
+        func screen(_ p: Vec3) -> CGPoint {
+            let x: Double = Double(size.width) / 2 + (p.x - middle.x) * scale
+            let y: Double = Double(size.height) / 2 - (p.y - middle.y) * scale
+            return CGPoint(x: x, y: y)
+        }
+    }
+
     private var plan: some View {
         GeometryReader { geometry in
-            let points = elements.flatMap { [$0.planStart + $0.planNormal * ($0.thickness / 2), $0.planEnd - $0.planNormal * ($0.thickness / 2), $0.planStart - $0.planNormal * ($0.thickness / 2), $0.planEnd + $0.planNormal * ($0.thickness / 2)] }
-            let minX = points.map(\.x).min() ?? 0, maxX = points.map(\.x).max() ?? 1
-            let minY = points.map(\.y).min() ?? 0, maxY = points.map(\.y).max() ?? 1
-            let scale = min(max(1, geometry.size.width - 56) / max(0.25, maxX - minX), max(1, geometry.size.height - 56) / max(0.25, maxY - minY))
-            let screen: (Vec3) -> CGPoint = { p in CGPoint(x: geometry.size.width / 2 + (p.x - (minX + maxX) / 2) * scale, y: geometry.size.height / 2 - (p.y - (minY + maxY) / 2) * scale) }
+            let view = PlanView(elements, size: geometry.size)
+            let scale: Double = view.scale
+            let screen: (Vec3) -> CGPoint = { (p: Vec3) -> CGPoint in view.screen(p) }
             Canvas { context, _ in
                 for draft in drafts {
                     let e = draft.element, outline = e.planOutline(minimumWidth: 0.01)
@@ -522,11 +552,13 @@ struct ElementReviewView: View {
                     }
                     if e.kind == .wall || selected == draft.id {
                         // Along the element, on the outside of the plan.
-                        let p = screen(e.center), a = screen(e.planStart), b = screen(e.planEnd)
-                        var angle = atan2(b.y - a.y, b.x - a.x)
-                        if angle > .pi / 2 + 0.01 { angle -= .pi } else if angle <= -.pi / 2 + 0.01 { angle += .pi }
-                        let outward = (p.x - geometry.size.width / 2) * sin(angle) - (p.y - geometry.size.height / 2) * cos(angle)
-                        let gap = max(e.thickness, 0.01) * scale / 2 + 9
+                        let p: CGPoint = screen(e.center), a: CGPoint = screen(e.planStart), b: CGPoint = screen(e.planEnd)
+                        var angle: Double = atan2(Double(b.y - a.y), Double(b.x - a.x))
+                        if angle > Double.pi / 2 + 0.01 { angle -= Double.pi } else if angle <= -Double.pi / 2 + 0.01 { angle += Double.pi }
+                        let across: Double = Double(p.x - geometry.size.width / 2) * sin(angle)
+                        let down: Double = Double(p.y - geometry.size.height / 2) * cos(angle)
+                        let outward: Double = across - down
+                        let gap: Double = max(e.thickness, 0.01) * scale / 2 + 9
                         var label = context
                         label.translateBy(x: p.x, y: p.y)
                         label.rotate(by: .radians(angle))
