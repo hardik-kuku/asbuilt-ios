@@ -274,15 +274,20 @@ enum ObjectHint {
         return nil
     }
 
-    private static let order: [(ObjectCaptureSession.Feedback, String)] = [
-        (.movingTooFast, "Too fast. Move slowly, or the photos will be blurred."),
-        (.objectTooClose, "Too close. Step back until the whole object is in the picture."),
-        (.objectTooFar, "Too far. Move closer until the object fills most of the picture."),
-        (.outOfFieldOfView, "The object is outside the picture. Aim at its middle."),
-        (.environmentLowLight, "Low light lowers the quality. Add soft, even light."),
-        (.objectNotDetected, "Object not found by itself. Drag the box until it fits your object."),
-        (.overCapturing, "This iPhone cannot use more photos. Build the model now.")
-    ]
+    private static var order: [(ObjectCaptureSession.Feedback, String)] {
+        var list: [(ObjectCaptureSession.Feedback, String)] = [
+            (.movingTooFast, "Too fast. Move slowly, or the photos will be blurred."),
+            (.objectTooClose, "Too close. Step back until the whole object is in the picture."),
+            (.objectTooFar, "Too far. Move closer until the object fills most of the picture."),
+            (.outOfFieldOfView, "The object is outside the picture. Aim at its middle."),
+            (.environmentLowLight, "Low light lowers the quality. Add soft, even light.")
+        ]
+        if #available(iOS 17.4, *) {
+            list.append((.objectNotDetected, "Object not found by itself. Drag the box until it fits your object."))
+        }
+        list.append((.overCapturing, "This iPhone cannot use more photos. Build the model now."))
+        return list
+    }
 
     /// What to do after a round. Apple advises three.
     static func nextRound(after rounds: Int, freeform: Bool, hardToTurn: Bool) -> String {
