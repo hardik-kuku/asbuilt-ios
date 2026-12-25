@@ -16,6 +16,9 @@ final class DenseIntegrator: @unchecked Sendable {
     let voxel: Double
     let maxDepth: Float
     let cellLimit: Int
+    /// Four fifths of the memory for this scan are used. Guarded by `lock`.
+    private var nearlyFull = false
+    var isNearlyFull: Bool { lock.lock(); defer { lock.unlock() }; return nearlyFull }
     /// Called on the integrator queue: (cells, memory limit reached).
     var onUpdate: (@Sendable (Int, Bool) -> Void)?
     /// Called on the integrator queue about once a second while sampling.
@@ -100,7 +103,8 @@ final class DenseIntegrator: @unchecked Sendable {
         queue.async { [self] in
             // A finished piece takes about a quarter of the memory of the same points in a grid.
             let compacted = pieces.reduce(0) { $0 + $1.points.count } / 4
-            let full = pass.count + fused.count + piece.count + compacted >= cellLimit
+            let used = pass.count + fused.count + piece.count + compacted, full = used >= cellLimit
+            lock.lock(); nearlyFull = used * 5 >= cellLimit * 4; lock.unlock()
             if !full { add(s) }
             lock.lock(); pending -= 1; lock.unlock()
             onUpdate?(pass.count + fused.count, full)

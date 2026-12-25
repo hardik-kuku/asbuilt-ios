@@ -11,6 +11,8 @@ enum DenseQuality: String, CaseIterable, Identifiable {
     var voxel: Double { [0.005, 0.01, 0.02][index] }
     var maxDepth: Double { [2.0, 3.0, 4.5][index] }
     var name: String { ["Fine", "Standard", "Large"][index] }
+    /// What it is meant for: a fine grid fills the memory of the phone within a minute in a whole room.
+    var use: String { ["Small parts only, not a whole room", "One room", "Large rooms, halls and high ceilings"][index] }
     var label: String { ["5 mm grid · 2 m range", "1 cm grid · 3 m range", "2 cm grid · 4.5 m range"][index] }
     private var index: Int { Self.allCases.firstIndex(of: self)! }
 }
@@ -267,6 +269,9 @@ final class DenseCaptureEngine: NSObject, ObservableObject, ARSessionDelegate {
         if problem == nil, let free = Diagnostics.freeBytes, free < 500_000_000 {
             problem = "Less than 0.5 GB free on this iPhone. Press Finish soon to save the scan."
         }
+        if problem == nil, !full, integrator?.isNearlyFull == true {
+            problem = "This scan is almost full. Finish the part you are at, then press Finish and start a new scan."
+        }
         if problem != warning {
             warning = problem
             if let problem { Diagnostics.log("capture_warning", ["message": problem]) }
@@ -487,6 +492,7 @@ struct DenseCaptureView: View {
         VStack(spacing: 8) {
             if !engine.started {
                 ChoiceBar(label: "Quality", options: DenseQuality.allCases.map { ($0, $0.name) }, selection: $engine.quality)
+                Text(engine.quality.use).font(.footnote).foregroundStyle(Theme.ink)
                 Text("\(engine.quality.label) · grid size and range limit, not accuracy")
                     .font(.caption2).foregroundStyle(Theme.sub)
             }

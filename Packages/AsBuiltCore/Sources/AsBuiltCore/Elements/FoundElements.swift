@@ -54,13 +54,15 @@ extension BoxElement {
         let across = planNormal.normalized, otherAcross = other.planNormal.normalized
         // The scans of one wall can lie a few centimetres apart.
         let slack = 0.05
+        let steps: [Double] = (0..<n).map { (i: Int) -> Double in (Double(i) + 0.5) / Double(n) - 0.5 }
         var inside = 0
-        for i in 0..<n {
-            let p1: Vec3 = center + axis * (length * ((Double(i) + 0.5) / Double(n) - 0.5))
-            for j in 0..<n {
-                let p2: Vec3 = p1 + across * (a * ((Double(j) + 0.5) / Double(n) - 0.5))
-                for k in 0..<n {
-                    let p: Vec3 = p2 + up * (height * ((Double(k) + 0.5) / Double(n) - 0.5)) - other.center
+        for i in steps {
+            let p1: Vec3 = center + axis * (length * i)
+            for j in steps {
+                let p2: Vec3 = p1 + across * (a * j)
+                for k in steps {
+                    let p3: Vec3 = p2 + up * (height * k)
+                    let p: Vec3 = p3 - other.center
                     if abs(p.dot(other.axis)) <= other.length / 2 + slack, abs(p.dot(otherAcross)) <= b / 2 + slack,
                        abs(p.dot(other.up)) <= other.height / 2 + slack { inside += 1 }
                 }

@@ -39,16 +39,26 @@ extension ScanRegion {
     /// next room is therefore kept, the end of a neighbour's wall is not.
     fileprivate func part(of e: BoxElement) -> (share: Double, belongs: Bool) {
         guard e.isValid else { return (0, false) }
-        let sizes = [e.length, max(0, e.thickness), e.height], ways = [e.axis, e.planNormal.normalized, e.up]
+        let sizes: [Double] = [e.length, max(0, e.thickness), e.height], ways: [Vec3] = [e.axis, e.planNormal.normalized, e.up]
         // The middle of every cell of a grid through the element, cells of about 25 cm.
-        let steps = sizes.map { min(20, max(1, Int(min(20, ($0 / 0.25).rounded(.up))))) }
-        func middle(_ k: Int, _ i: Int) -> Double { sizes[k] * ((Double(i) + 0.5) / Double(steps[k]) - 0.5) }
+        let steps: [Int] = sizes.map { (size: Double) -> Int in
+            let cells: Double = min(20, (size / 0.25).rounded(.up))
+            return max(1, Int(cells))
+        }
+        func middle(_ k: Int, _ i: Int) -> Double {
+            let share: Double = (Double(i) + 0.5) / Double(steps[k])
+            return sizes[k] * (share - 0.5)
+        }
+        func place(_ at: [Double]) -> Vec3 {
+            let a: Vec3 = ways[0] * at[0], b: Vec3 = ways[1] * at[1], c: Vec3 = ways[2] * at[2]
+            return e.center + a + b + c
+        }
         var found: [[Double]] = []
         for i in 0..<steps[0] {
             for j in 0..<steps[1] {
                 for k in 0..<steps[2] {
-                    let at = [middle(0, i), middle(1, j), middle(2, k)]
-                    if contains(e.center + ways[0] * at[0] + ways[1] * at[1] + ways[2] * at[2]) { found.append(at) }
+                    let at: [Double] = [middle(0, i), middle(1, j), middle(2, k)]
+                    if contains(place(at)) { found.append(at) }
                 }
             }
         }
@@ -56,15 +66,24 @@ extension ScanRegion {
         let share = Double(found.count) / Double(steps[0] * steps[1] * steps[2])
         if share >= 0.5 { return (share, true) }
         // Seen from the middle of the part inside: how far does the region go on, and how much of that is the element?
-        let mean = (0..<3).map { k in found.reduce(0) { $0 + $1[k] } / Double(found.count) }
-        func distance(_ at: [Double]) -> Double { (0..<3).reduce(0) { $0 + (at[$1] - mean[$1]) * (at[$1] - mean[$1]) } }
+        var mean: [Double] = [0, 0, 0]
+        for at in found { for k in 0..<3 { mean[k] += at[k] / Double(found.count) } }
+        func distance(_ at: [Double]) -> Double {
+            var sum = 0.0
+            for k in 0..<3 {
+                let d: Double = at[k] - mean[k]
+                sum += d * d
+            }
+            return sum
+        }
         guard let from = found.min(by: { distance($0) < distance($1) }) else { return (share, false) }
-        let start = e.center + ways[0] * from[0] + ways[1] * from[1] + ways[2] * from[2]
-        let belongs = (0..<3).allSatisfy { k in
-            guard sizes[k] > 0 else { return true }
-            let ahead = way(from: start, ways[k], atMost: sizes[k]), back = way(from: start, ways[k] * -1, atMost: sizes[k])
-            let covered = min(ahead, sizes[k] / 2 - from[k]) + min(back, sizes[k] / 2 + from[k])
-            return covered >= 0.5 * min(sizes[k], ahead + back) - 1e-6
+        let start: Vec3 = place(from)
+        let belongs = (0..<3).allSatisfy { (k: Int) -> Bool in
+            let size: Double = sizes[k]
+            guard size > 0 else { return true }
+            let ahead: Double = way(from: start, ways[k], atMost: size), back: Double = way(from: start, ways[k] * -1, atMost: size)
+            let front: Double = min(ahead, size / 2 - from[k]), rear: Double = min(back, size / 2 + from[k])
+            return front + rear >= 0.5 * min(size, ahead + back) - 1e-6
         }
         return (share, belongs)
     }
@@ -72,7 +91,7 @@ extension ScanRegion {
     /// How far one can go from a point inside before leaving the region.
     private func way(from p: Vec3, _ direction: Vec3, atMost limit: Double) -> Double {
         let step = limit / 40
-        guard let out = (1...40).first(where: { !contains(p + direction * (step * Double($0))) }) else { return limit }
+        guard let out = (1...40).first(where: { (n: Int) -> Bool in !contains(p + direction * (step * Double(n))) }) else { return limit }
         var inside = step * Double(out - 1), outside = step * Double(out)
         for _ in 0..<12 {
             let m = (inside + outside) / 2
