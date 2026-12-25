@@ -114,7 +114,7 @@ struct ProjectView: View {
     private func savedScans(_ scans: [ScanRecord]) -> some View {
         Section {
             ForEach(scans) { s in
-                NavigationLink { ScanDetailView(project: project, scan: s) } label: { ScanRow(scan: s, checkup: store.checkup(for: s, in: project)) }
+                NavigationLink { ScanDetailView(project: project, scan: s) } label: { ScanRow(scan: s, report: store.accuracy(of: s, in: project)) }
                     .swipeActions {
                         // Without the destructive role: the row must stay until the question is answered.
                         Button("Delete") { deleting = [s] }.tint(Theme.red)
@@ -162,14 +162,13 @@ struct ProjectView: View {
     }
 
     private func bestError(_ scans: [ScanRecord]) -> String {
-        guard let r = scans.lazy.compactMap({ store.checkup(for: $0, in: project)?.result }).first else { return "–" }
-        return r.shortText
+        scans.lazy.map { store.accuracy(of: $0, in: project) }.first { $0.status != .notChecked }?.shortText ?? "–"
     }
 }
 
 struct ScanRow: View {
     let scan: ScanRecord
-    let checkup: ScanCheckup?
+    let report: AccuracyReport
 
     var body: some View {
         let date = scan.createdAt.formatted(date: .abbreviated, time: .shortened)
@@ -181,7 +180,7 @@ struct ScanRow: View {
                 }
             }
             Spacer()
-            GradeTag(result: checkup?.result)
+            GradeTag(report: report)
         }
     }
 }

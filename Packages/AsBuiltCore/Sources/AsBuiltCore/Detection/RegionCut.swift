@@ -34,26 +34,72 @@ extension ScanRegion {
         return list
     }
 
-    /// Share of an element's length that lies inside, 0...1.
-    public func share(of e: BoxElement) -> Double {
-        guard e.isValid else { return 0 }
-        let steps = 20
-        let inside = (0..<steps).filter { contains(e.axisStart + e.axis * (e.length * (Double($0) + 0.5) / Double(steps))) }
-        return Double(inside.count) / Double(steps)
+    /// Share of an element that lies inside, 0...1, and whether it belongs to the region: at least half of it lies inside,
+    /// or it covers at least half of the region in each of its own directions. A floor or a long wall that goes on into the
+    /// next room is therefore kept, the end of a neighbour's wall is not.
+    fileprivate func part(of e: BoxElement) -> (share: Double, belongs: Bool) {
+        guard e.isValid else { return (0, false) }
+        let sizes = [e.length, max(0, e.thickness), e.height], ways = [e.axis, e.planNormal.normalized, e.up]
+        // The middle of every cell of a grid through the element, cells of about 25 cm.
+        let steps = sizes.map { min(20, max(1, Int(min(20, ($0 / 0.25).rounded(.up))))) }
+        func middle(_ k: Int, _ i: Int) -> Double { sizes[k] * ((Double(i) + 0.5) / Double(steps[k]) - 0.5) }
+        var found: [[Double]] = []
+        for i in 0..<steps[0] {
+            for j in 0..<steps[1] {
+                for k in 0..<steps[2] {
+                    let at = [middle(0, i), middle(1, j), middle(2, k)]
+                    if contains(e.center + ways[0] * at[0] + ways[1] * at[1] + ways[2] * at[2]) { found.append(at) }
+                }
+            }
+        }
+        guard !found.isEmpty else { return (0, false) }
+        let share = Double(found.count) / Double(steps[0] * steps[1] * steps[2])
+        if share >= 0.5 { return (share, true) }
+        // Seen from the middle of the part inside: how far does the region go on, and how much of that is the element?
+        let mean = (0..<3).map { k in found.reduce(0) { $0 + $1[k] } / Double(found.count) }
+        func distance(_ at: [Double]) -> Double { (0..<3).reduce(0) { $0 + (at[$1] - mean[$1]) * (at[$1] - mean[$1]) } }
+        guard let from = found.min(by: { distance($0) < distance($1) }) else { return (share, false) }
+        let start = e.center + ways[0] * from[0] + ways[1] * from[1] + ways[2] * from[2]
+        let belongs = (0..<3).allSatisfy { k in
+            guard sizes[k] > 0 else { return true }
+            let ahead = way(from: start, ways[k], atMost: sizes[k]), back = way(from: start, ways[k] * -1, atMost: sizes[k])
+            let covered = min(ahead, sizes[k] / 2 - from[k]) + min(back, sizes[k] / 2 + from[k])
+            return covered >= 0.5 * min(sizes[k], ahead + back) - 1e-6
+        }
+        return (share, belongs)
+    }
+
+    /// How far one can go from a point inside before leaving the region.
+    private func way(from p: Vec3, _ direction: Vec3, atMost limit: Double) -> Double {
+        let step = limit / 40
+        guard let out = (1...40).first(where: { !contains(p + direction * (step * Double($0))) }) else { return limit }
+        var inside = step * Double(out - 1), outside = step * Double(out)
+        for _ in 0..<12 {
+            let m = (inside + outside) / 2
+            if contains(p + direction * m) { inside = m } else { outside = m }
+        }
+        return inside
     }
 }
 
 extension BoxElement {
-    /// Elements that lie at least half inside. One that crosses the edge keeps its measured size and says so.
+    /// Elements that belong to the region, see `ScanRegion.part(of:)`. One that goes on beyond it keeps its measured size
+    /// and says so.
     public static func inside(_ elements: [BoxElement], _ region: ScanRegion?) -> [BoxElement] {
         guard let region, !region.isUnlimited else { return elements }
         return elements.compactMap { e in
-            let share = region.share(of: e)
-            guard share >= 0.5 else { return nil }
+            let part = region.part(of: e)
+            guard part.belongs else { return nil }
             var out = e
-            if share < 1 { out.confidence = [e.confidence, "goes on beyond the scan area"].compactMap { $0 }.joined(separator: "; ") }
+            if part.share < 1 { out.confidence = [e.confidence, "goes on beyond the scan area"].compactMap { $0 }.joined(separator: "; ") }
             return out
         }
+    }
+
+    /// Elements that `inside` leaves out although a part of them lies in the region. A person has to know about them.
+    public static func crossing(_ elements: [BoxElement], _ region: ScanRegion?) -> [BoxElement] {
+        guard let region, !region.isUnlimited else { return [] }
+        return elements.filter { let part = region.part(of: $0); return part.share > 0 && !part.belongs }
     }
 }
 

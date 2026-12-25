@@ -143,13 +143,21 @@ struct FieldReferences: Codable, Equatable {
     var items: [ReferenceItem] = []
     /// Tool the self-test was made with. Nil in older files and when it was made with the chosen tool.
     var selfTestTool: String? = nil
+    /// Stated accuracy of that tool. Two tools can have the same name. Nil in files from before 26 December 2026.
+    var selfTestToolMM: Double? = nil
 
-    /// Three readings of one tool say nothing about another one.
-    var selfTestIsForThisTool: Bool { selfTestTool == nil || selfTestTool == meter?.name }
+    /// Three readings of one tool say nothing about another one. Two devices with the same name and the same stated
+    /// accuracy cannot be told apart here.
+    var selfTestIsForThisTool: Bool {
+        (selfTestTool == nil || selfTestTool == meter?.name) && (selfTestToolMM == nil || selfTestToolMM == meter?.accuracyMM)
+    }
 
     /// Changes the tool. The readings of its test are kept, so that choosing the old tool again brings its test back.
     mutating func choose(_ new: MeterInfo?) {
-        if let old = meter, !selfTest.isEmpty, selfTestTool == nil { selfTestTool = old.name }
+        if let old = meter, !selfTest.isEmpty, selfTestTool == nil || (selfTestTool == old.name && selfTestToolMM == nil) {
+            selfTestTool = old.name
+            selfTestToolMM = old.accuracyMM
+        }
         meter = new
     }
 
@@ -157,6 +165,7 @@ struct FieldReferences: Codable, Equatable {
     mutating func addSelfTest(_ metres: Double) {
         if !selfTestIsForThisTool { selfTest = [] }
         selfTestTool = meter?.name
+        selfTestToolMM = meter?.accuracyMM
         selfTest.append(metres)
     }
 
@@ -195,17 +204,43 @@ struct ScanCheckup: Codable {
     static let unknownToolMM = 3.0
 
     /// Marks the distances that were read from other points than the scan has now. True when a mark changed.
+    /// - Parameter points: stamp of the points as they are now, nil when they cannot be read.
     /// - Parameter rebuilt: when the points were last written again after a decision about a held part. Checks from
     ///   before build 8 have no stamp, so only their date can tell.
     mutating func compare(points: String?, rebuilt: Date?) -> Bool {
         var changed = false
         for i in matches.indices {
             let old: Bool
-            if let stamp = matches[i].points { old = points != nil && stamp != points }
+            // Points that cannot be read are not the points the distance was read from.
+            if let stamp = matches[i].points { old = stamp != points }
             else { old = matches[i].outdated == true || rebuilt.map { $0 > updatedAt.addingTimeInterval(2) } ?? false }
             if old != (matches[i].outdated ?? false) { matches[i].outdated = old; changed = true }
         }
         return changed
+    }
+
+    /// The matches that count: one for each distance that was measured by hand. When a distance was read more than once,
+    /// the reading with the largest error counts.
+    func used(with refs: FieldReferences) -> [ReferenceMatch] {
+        var out: [ReferenceMatch] = [], place: [UUID: Int] = [:]
+        for m in matches {
+            guard let v = refs.items.first(where: { $0.id == m.referenceID })?.value, v.isFinite, v > 0, m.distance.value.isFinite else { continue }
+            if let i = place[m.referenceID] {
+                if abs(m.distance.value - v) > abs(out[i].distance.value - v) { out[i] = m }
+            } else {
+                place[m.referenceID] = out.count
+                out.append(m)
+            }
+        }
+        return out
+    }
+
+    /// This check with a result for exactly the distances that count. A saved result can be older than that.
+    func current(with refs: FieldReferences) -> ScanCheckup {
+        guard let result, result.count != used(with: refs).count else { return self }
+        var out = self
+        out.grade(with: refs)
+        return out
     }
 
     /// Works out the result again from the matches and the distances as they are now. True when it changed.
@@ -214,10 +249,10 @@ struct ScanCheckup: Codable {
         let before = try? JSONIO.encoder().encode(result)
         let tool = (refs.meter?.accuracyMM ?? Self.unknownToolMM) / 1000
         var conflicts: [String] = []
-        let pairs: [CheckPair] = matches.compactMap { m in
+        let pairs: [CheckPair] = used(with: refs).compactMap { m in
             guard let item = refs.items.first(where: { $0.id == m.referenceID }), let v = item.value else { return nil }
-            if m.outdated == true {
-                conflicts.append("\(item.name): the points of this scan changed after this distance was read in 3D. Read it again.")
+            if matches.contains(where: { $0.referenceID == item.id && $0.outdated == true }) {
+                conflicts.append("\(item.name): the points of this scan changed after this distance was read in 3D, or cannot be read now. Read it again.")
             }
             // Two right readings of one distance lie at most twice the tool's accuracy apart.
             if let spread = item.spread, spread > max(0.002, 2 * tool) + 1e-9 {

@@ -170,7 +170,7 @@ private struct LatestProject: View {
                             .font(.footnote).foregroundStyle(Theme.sub)
                     }
                     Spacer()
-                    if let latest { GradeTag(result: store.checkup(for: latest, in: project)?.result) }
+                    if let latest { GradeTag(report: store.accuracy(of: latest, in: project)) }
                 }
             }
             .contentShape(Rectangle())

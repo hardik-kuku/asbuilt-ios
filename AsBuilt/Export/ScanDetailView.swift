@@ -20,6 +20,7 @@ struct ScanDetailView: View {
         let _ = store.revision
         let scan = store.current(scan, in: project)
         let checkup = store.checkup(for: scan, in: project)
+        let report = AccuracyReport(checkup, store.references(for: project))
         let dir = store.url(for: scan, in: project)
         let model = ["room.usdz", "model.usdz"].map { dir.appendingPathComponent($0) }
             .first { FileManager.default.fileExists(atPath: $0.path) }
@@ -39,7 +40,7 @@ struct ScanDetailView: View {
                     .buttonStyle(.plain).accessibilityLabel("Open in 3D: rotate, measure, section and layers")
                     .premiumRow(separator: .hidden)
                 }
-                StatRow([(checkup?.result?.shortText ?? "–", "Estimated error"),
+                StatRow([(report.shortText, "Estimated error"),
                          ("\(checkup?.result?.count ?? 0)", "Checked distances"),
                          (scan.pointCount.formatted(.number.notation(.compactName)), "Points")])
                     .premiumRow(separator: .hidden)
@@ -48,7 +49,7 @@ struct ScanDetailView: View {
                         RowLabel(icon: "ruler", title: "Check the accuracy",
                                  detail: checkup?.result.map { "\($0.count) \($0.count == 1 ? "distance" : "distances") compared with your measurements" } ?? "Compare the scan with distances you measured by hand")
                         Spacer()
-                        if checkup?.result != nil { GradeTag(result: checkup?.result) }
+                        if checkup?.result != nil { GradeTag(report: report) }
                     }
                 }
                 .premiumRow()

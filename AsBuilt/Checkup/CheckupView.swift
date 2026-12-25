@@ -26,7 +26,7 @@ struct CheckupView: View {
             Section {
                 Group {
                     if let r = checkup.result {
-                        LOABadge(result: r)
+                        LOABadge(result: r, report: AccuracyReport(checkup, refs))
                         Text("Difference between the scan and your measurements").font(.footnote).foregroundStyle(Theme.sub)
                         StatRow([(Fmt.signedMM(r.bias), "Average"), (Fmt.mm(r.rmsRaw), "Typical"), (Fmt.mm(r.maxAbsRaw), "Largest")]
                                 + (r.repeatability.map { [("±\(Fmt.mm($0))", "Between rounds")] } ?? []))

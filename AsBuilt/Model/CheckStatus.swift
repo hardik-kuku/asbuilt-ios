@@ -16,7 +16,7 @@ enum CheckStatus: String, Codable {
     static let neededDistances = 3
 
     static func of(_ checkup: ScanCheckup?, _ refs: FieldReferences) -> CheckStatus {
-        guard let checkup, let result = checkup.result, result.count > 0 else { return .notChecked }
+        guard let checkup = checkup?.current(with: refs), let result = checkup.result, result.count > 0 else { return .notChecked }
         if result.isHeld { return .hold }
         return missing(checkup, refs).isEmpty ? .checked : .preliminary
     }
@@ -24,7 +24,8 @@ enum CheckStatus: String, Codable {
     /// Steps that are still needed, in words for the user.
     static func missing(_ checkup: ScanCheckup?, _ refs: FieldReferences) -> [String] {
         var out: [String] = []
-        let count = checkup?.result?.count ?? 0
+        // One distance that was read three times is still one distance.
+        let count = min(checkup?.result?.count ?? 0, checkup?.used(with: refs).count ?? 0)
         if count < neededDistances { out.append("check at least \(neededDistances) distances") }
         if refs.meter == nil { out.append("choose your measuring tool") }
         if !refs.selfTestPassed { out.append("test your tool") }

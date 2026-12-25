@@ -277,6 +277,7 @@ struct ElementReviewView: View {
             }
             .premiumRow(separator: .hidden)
             Text(draft.element.isLeftOut ? "Left out of drawings, BIM and reports. It stays in this list."
+                 : draft.element.isWaiting ? "The app found this element. It is not used in drawings, BIM or reports until you tap Confirmed."
                  : "Confirm what you checked on site. An element you leave out can come back at any time.")
                 .font(.footnote).foregroundStyle(Theme.sub).premiumRow(separator: .hidden)
             Button("Make a copy", systemImage: "plus.square.on.square") { duplicate(draft) }
@@ -296,7 +297,7 @@ struct ElementReviewView: View {
         let e = draft.element
         var parts = [ElementType.of(e).title]
         parts += ElementSize.fields(for: e).filter { $0.field != .thickness || !e.isThicknessAssumed }.prefix(3).map { Fmt.measurement(e[$0.field], units: units) }
-        if e.isLeftOut { parts.append("left out") } else if e.origin == .detected, e.review == nil { parts.append("not checked") }
+        if e.isLeftOut { parts.append("left out") } else if e.isWaiting { parts.append("not checked") }
         if e.kind == .wall, e.isThicknessAssumed { parts.append("thickness assumed") }
         if let f = findings[draft.id] { parts.append(WallReview.status(e, f)) }
         return parts.joined(separator: " · ")

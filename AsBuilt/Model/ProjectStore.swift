@@ -25,7 +25,7 @@ final class ProjectStore: ObservableObject {
         do {
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
             reload()
-            Diagnostics.log("store_open", ["projects": projects.count])
+            Diagnostics.log("store_open", ["projects": projects.count, "ids": projects.map { Diagnostics.shortID($0.folderName) }])
         } catch { storageError = "Couldn't open project storage: \(error.localizedDescription)" }
     }
 
@@ -327,8 +327,14 @@ final class ProjectStore: ObservableObject {
            FileManager.default.fileExists(atPath: dir.appendingPathComponent("fused-original.ply").path) {
             rebuilt = (try? FileManager.default.attributesOfItem(atPath: dir.appendingPathComponent("fused.ply").path))?[.modificationDate] as? Date
         }
-        if check.compare(points: points, rebuilt: rebuilt) { check.grade(with: references(for: project)) }
-        return check
+        let refs = references(for: project)
+        if check.compare(points: points, rebuilt: rebuilt) { check.grade(with: refs) }
+        return check.current(with: refs)
+    }
+
+    /// What may be said about the accuracy of a scan.
+    func accuracy(of scan: ScanRecord, in project: ProjectRecord) -> AccuracyReport {
+        AccuracyReport(checkup(for: scan, in: project), references(for: project))
     }
 
     func save(_ checkup: ScanCheckup, for scan: ScanRecord, in project: ProjectRecord) {
@@ -336,9 +342,10 @@ final class ProjectStore: ObservableObject {
             try JSONIO.write(checkup, to: url(for: scan, in: project).appendingPathComponent("checkup.json"))
             var fields: [String: Any] = ["scan": Diagnostics.shortID(scan.folderName), "grade": "none"]
             if let r = checkup.result {
-                fields["grade"] = r.isHeld ? "HOLD" : r.reportedGrade?.rawValue ?? "too few"
+                let report = AccuracyReport(checkup, references(for: project))
+                fields["grade"] = report.status == .hold ? "HOLD" : report.grade?.rawValue ?? (r.isEnough ? "not complete" : "too few")
                 fields["checks"] = r.count
-                if let e = r.reportedError { fields["u95_mm"] = e * 1000 }
+                if let e = report.estimatedError { fields["u95_mm"] = e * 1000 }
                 fields["holds"] = r.holds ?? []
             }
             Diagnostics.log("checkup_saved", fields)

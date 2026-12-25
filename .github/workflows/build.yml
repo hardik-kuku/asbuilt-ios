@@ -21,9 +21,18 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - name: Core unit tests
-        run: cd Packages/AsBuiltCore && swift test -c release -Xswiftc -enable-testing
+        shell: bash # stops when swift fails, also in front of "| tee"
+        run: |
+          cd Packages/AsBuiltCore
+          swift test -c release -Xswiftc -enable-testing 2>&1 | tee "$RUNNER_TEMP/tests.txt"
+          swift test list --skip-build -c release -Xswiftc -enable-testing > "$RUNNER_TEMP/list.txt"
+      - name: Every test must be accounted for
+        shell: bash
+        run: bash .github/count_tests.sh "$RUNNER_TEMP/list.txt" "$RUNNER_TEMP/tests.txt" | tee -a "$GITHUB_STEP_SUMMARY"
 
   ipa:
+    # No IPA without passed tests.
+    needs: test
     runs-on: macos-26-intel
     timeout-minutes: 30
     steps:

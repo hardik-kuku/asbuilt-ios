@@ -39,7 +39,7 @@ struct ExportView: View {
         let noSurface = available.contains(.unreviewedOBJ)
             ? "A part of this scan did not fit, so its 3D surface is not checked. Look under Show all file types, Not checked."
             : "This scan has no 3D surface."
-        let apple: ExportFormat = available.contains(.usdzModel) ? .usdzModel : .usdzMesh
+        let apple: ExportFormat = available.contains(.usdzModel) && ScanArea.region(in: dir) == nil ? .usdzModel : .usdzMesh
         func item(_ f: ExportFormat, _ icon: String, _ title: String, _ detail: String, _ missing: String, needs: Bool = true) -> Purpose {
             Purpose(format: f, icon: icon, title: title, detail: detail, missing: available.contains(f) && needs ? nil : missing)
         }
@@ -55,7 +55,9 @@ struct ExportView: View {
 
     var body: some View {
         let dir = store.url(for: scan, in: project)
-        let available = ExportFormat.allCases.filter { $0.isAvailable(in: dir) }
+        // Apple's model is one piece that cannot be cut, so it is not offered while a scan area is set.
+        let hasArea = ScanArea.region(in: dir) != nil
+        let available = ExportFormat.allCases.filter { $0.isAvailable(in: dir) && !(hasArea && $0 == .usdzModel) }
         let purposes = purposes(Set(available), dir: dir)
         // Without the full list, only what is visible on the screen is exported.
         let possible = showAll ? available : purposes.filter { $0.missing == nil }.map(\.format)
@@ -63,6 +65,12 @@ struct ExportView: View {
         ScrollViewReader { reader in
             List {
                 if !files.isEmpty || !errors.isEmpty { results }
+                if hasArea {
+                    Notice(ScanArea.isUnreadable(in: dir) ? ScanArea.unreadable
+                           : "A scan area is set. The files leave out what lies outside it. To change that, open the 3D view and choose Area."
+                           + (ReportBuilder.edgeLine(in: dir).map { " " + $0 } ?? ""))
+                        .premiumRow(separator: .hidden)
+                }
                 Section {
                     ForEach(purposes) { p in
                         row(p.format, icon: p.icon, title: p.title, detail: p.missing ?? p.detail, enabled: p.missing == nil)
@@ -117,7 +125,7 @@ struct ExportView: View {
         switch CheckStatus.of(check, refs) {
         case .notChecked: return "This scan is not checked yet. The report will say that its accuracy is not known. Use Check the accuracy first."
         case .hold: return "Some distances do not match. The report will say so and give no accuracy."
-        case .preliminary: return "The report will call this check preliminary. To change that: \(CheckStatus.missing(check, refs).joined(separator: ", "))."
+        case .preliminary: return "The check is not complete, so the report gives no accuracy. To change that: \(CheckStatus.missing(check, refs).joined(separator: ", "))."
         case .checked: return nil
         }
     }

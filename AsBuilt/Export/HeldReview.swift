@@ -39,7 +39,7 @@ struct HeldItem: Identifiable, Sendable {
 ///
 /// The first decision copies fused.ply to fused-original.ply once. After that fused.ply is always rebuilt from that
 /// original plus what the user added. The original, passN.ply and review-passN.ply are never changed. Every decision
-/// and undo is appended to held-review.json.
+/// and undo is appended to held-review.json. A save that was cut off is completed at the next start (`finish`).
 enum HeldReview {
     struct PassCloud: Identifiable, Sendable {
         let number: Int
@@ -67,6 +67,7 @@ enum HeldReview {
     }
 
     static func load(_ dir: URL) throws -> Content {
+        try finish(in: dir)
         let reviews = readReviews(dir)
         var out = Content()
         out.ledger = JSONIO.read(HeldAreaLedger.self, from: file("held-review.json", dir)) ?? HeldAreaLedger()
@@ -90,11 +91,58 @@ enum HeldReview {
     }
 
     /// Rebuilds fused.ply for these decisions and saves them. Returns the number of points of the model.
+    ///
+    /// The app can be closed between any two writes. So a note goes first, then the decisions, then the points, then the
+    /// count in the scan record. While the note is there, `finish` completes the work from the decisions.
     static func apply(_ ledger: HeldAreaLedger, in dir: URL) throws -> Int {
-        let fused = file("fused.ply", dir), original = file("fused-original.ply", dir), record = file("scan.json", dir)
-        if !FileManager.default.fileExists(atPath: original.path) {
-            try FileManager.default.copyItem(at: fused, to: original)
+        lock.lock()
+        defer { lock.unlock() }
+        try keepOriginal(in: dir)
+        let model = try rebuilt(ledger, in: dir)
+        let decisions = file("held-review.json", dir)
+        let before = try? Data(contentsOf: decisions)
+        try Data().write(to: note(dir))
+        do {
+            try JSONIO.write(ledger, to: decisions)
+            try PLY.pointCloud(model).write(to: file("fused.ply", dir), options: .atomic)
+        } catch {
+            // The points are still the old ones, so the old decisions belong to them. If this fails too, the note stays.
+            if let before { try before.write(to: decisions, options: .atomic) }
+            else if FileManager.default.fileExists(atPath: decisions.path) { try FileManager.default.removeItem(at: decisions) }
+            try? FileManager.default.removeItem(at: note(dir))
+            throw error
         }
+        // Decisions and points are saved. If only the count fails, the note stays and the next start puts it right.
+        if (try? saveCount(model.count, in: dir)) != nil { try? FileManager.default.removeItem(at: note(dir)) }
+        return model.count
+    }
+
+    /// Completes a decision that was cut off while it was saved. Returns the number of points, or nil when nothing was
+    /// open. A scan without decisions is never touched.
+    @discardableResult
+    static func finish(in dir: URL) throws -> Int? {
+        lock.lock()
+        defer { lock.unlock() }
+        let fm = FileManager.default
+        let decisions = file("held-review.json", dir), noted = fm.fileExists(atPath: note(dir).path)
+        guard fm.fileExists(atPath: decisions.path) else {
+            // Cut off before the first decision was written: the points are still the recorded ones.
+            if noted { try fm.removeItem(at: note(dir)) }
+            return nil
+        }
+        guard fm.fileExists(atPath: file("fused-original.ply", dir).path) else { return nil }
+        // Earlier builds wrote no note and wrote the points first. Then the count in the record is still the old one.
+        guard noted || countDiffers(in: dir) else { return nil }
+        guard let ledger = JSONIO.read(HeldAreaLedger.self, from: decisions) else { throw CocoaError(.fileReadCorruptFile) }
+        let model = try rebuilt(ledger, in: dir)
+        try PLY.pointCloud(model).write(to: file("fused.ply", dir), options: .atomic)
+        try saveCount(model.count, in: dir)
+        if noted { try fm.removeItem(at: note(dir)) }
+        return model.count
+    }
+
+    /// The untouched original plus what the user added.
+    private static func rebuilt(_ ledger: HeldAreaLedger, in dir: URL) throws -> PointCloud {
         var areas: [Int: PointCloud] = [:]
         var areaSize = 0.6
         var parts: [(alignment: PassAlignment, review: PointCloud)] = []
@@ -109,18 +157,39 @@ enum HeldReview {
                 areaSize = report.regionSize
             }
         }
-        let voxelSize = JSONIO.read(ScanRecord.self, from: record)?.voxelSize ?? 0.01
+        let voxelSize = JSONIO.read(ScanRecord.self, from: file("scan.json", dir))?.voxelSize ?? 0.01
         var model = try readCloud("fused-original.ply", dir)
         model = HeldAreaMerge.reviewedCloud(original: model, held: areas, regionSize: areaSize, ledger: ledger)
-        model = ReviewedModel.cloud(original: model, held: parts, ledger: ledger, voxelSize: voxelSize)
-        try PLY.pointCloud(model).write(to: fused, options: .atomic)
-        try JSONIO.write(ledger, to: file("held-review.json", dir))
+        return ReviewedModel.cloud(original: model, held: parts, ledger: ledger, voxelSize: voxelSize)
+    }
+
+    /// Copies fused.ply once, before the first decision. The copy gets its name only when it is complete, because a
+    /// file with that name is taken for the untouched original from then on.
+    private static func keepOriginal(in dir: URL) throws {
+        let fm = FileManager.default
+        let original = file("fused-original.ply", dir), copy = file("fused-original.part", dir)
+        guard !fm.fileExists(atPath: original.path) else { return }
+        if fm.fileExists(atPath: copy.path) { try fm.removeItem(at: copy) }
+        try fm.copyItem(at: file("fused.ply", dir), to: copy)
+        try fm.moveItem(at: copy, to: original)
+    }
+
+    private static func saveCount(_ count: Int, in dir: URL) throws {
         // Read again: the scan may have been renamed while the cloud was rebuilt.
-        if var scan = JSONIO.read(ScanRecord.self, from: record) {
-            scan.pointCount = model.count
-            try JSONIO.write(scan, to: record)
-        }
-        return model.count
+        guard var scan = JSONIO.read(ScanRecord.self, from: file("scan.json", dir)), scan.pointCount != count else { return }
+        scan.pointCount = count
+        try JSONIO.write(scan, to: file("scan.json", dir))
+    }
+
+    /// The header of fused.ply names another number of points than the scan record.
+    private static func countDiffers(in dir: URL) -> Bool {
+        guard let scan = JSONIO.read(ScanRecord.self, from: file("scan.json", dir)),
+              let handle = try? FileHandle(forReadingFrom: file("fused.ply", dir)) else { return false }
+        defer { try? handle.close() }
+        guard let head = try? handle.read(upToCount: 1024) else { return false }
+        let words = String(decoding: head, as: UTF8.self).split(whereSeparator: { $0 == " " || $0.isNewline })
+        guard let i = words.firstIndex(of: "vertex"), i + 1 < words.count, let count = Int(words[i + 1]) else { return false }
+        return count != scan.pointCount
     }
 
     /// A line for the report: what a pass held back and what became of it.
@@ -167,6 +236,12 @@ enum HeldReview {
     // MARK: Files
 
     private static func file(_ name: String, _ dir: URL) -> URL { dir.appendingPathComponent(name) }
+
+    /// There while a decision is being saved.
+    private static func note(_ dir: URL) -> URL { file("held-review.unfinished", dir) }
+
+    /// The start of the app and the review screen may work on the same scan.
+    private static let lock = NSLock()
 
     private static func alignmentFile(_ review: PassReview, _ dir: URL) -> URL {
         file("alignment-pass\(review.number).json", dir)

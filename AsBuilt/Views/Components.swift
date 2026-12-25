@@ -34,11 +34,6 @@ extension LOAClass {
     var range: String { band.replacingOccurrences(of: "-", with: "–") }
 }
 
-extension AccuracyResult {
-    /// For a row of figures: "±6.0 mm", "Check again" or "Too few".
-    var shortText: String { isHeld ? "Check again" : isEnough ? "±\(Fmt.mm(fileError))" : "Too few" }
-}
-
 extension MeasureMethod {
     var plain: String {
         switch self {
@@ -50,41 +45,43 @@ extension MeasureMethod {
 }
 
 /// Accuracy as a range in an ink outline, with the LOA level small. Conflicts say "Check again" in red.
-/// Never a filled "success" colour, and no range from fewer than three checked distances.
+/// Never a filled "success" colour, and no range or level before every step of the check is complete.
 struct GradeTag: View {
-    let result: AccuracyResult?
+    let report: AccuracyReport?
 
     var body: some View {
-        if let result, result.isHeld || result.isEnough {
-            let colour = result.isHeld ? Theme.redText : Theme.ink
-            let grade = result.fileGrade
+        let isHeld = report?.status == .hold
+        if isHeld || report?.grade != nil {
+            let colour = isHeld ? Theme.redText : Theme.ink
+            let range = report?.grade?.range ?? "", level = report?.grade?.rawValue ?? ""
             VStack(spacing: 0) {
-                Text(result.isHeld ? "Check again" : grade.range).font(.footnote.bold())
-                if !result.isHeld { Text(grade.rawValue).font(.caption2) }
+                Text(isHeld ? "Check again" : range).font(.footnote.bold())
+                if !isHeld { Text(level).font(.caption2) }
             }
                 .foregroundStyle(colour)
                 .padding(.horizontal, 7).padding(.vertical, 4)
                 .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(colour, lineWidth: 1.5))
                 .fixedSize()
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel(result.isHeld ? "Accuracy: check again, some distances do not match" : "Accuracy: \(grade.range), level \(grade.rawValue)")
+                .accessibilityLabel(isHeld ? "Accuracy: check again, some distances do not match" : "Accuracy: \(range), level \(level)")
         } else {
-            Text(result == nil ? "Not checked" : "Too few checks").font(.caption).foregroundStyle(Theme.sub).fixedSize()
+            Text(report?.status == .preliminary ? "Check not complete" : "Not checked").font(.caption).foregroundStyle(Theme.sub).fixedSize()
         }
     }
 }
 
 struct LOABadge: View {
     let result: AccuracyResult
+    let report: AccuracyReport
 
     private var title: String {
-        if result.isHeld { return "Some distances do not match" }
-        return result.isEnough ? "±\(Fmt.mm(result.fileError))" : "Not enough distances yet"
+        if report.status == .hold { return "Some distances do not match" }
+        return report.estimatedError.map { "±\(Fmt.mm($0))" } ?? "Check not complete"
     }
 
     private var detail: String {
-        if result.isHeld { return "Measure them again before you use this scan." }
-        guard result.isEnough else { return "You checked \(result.count). Check at least \(AccuracyResult.enough) to get an estimated error." }
+        if report.status == .hold { return "Measure them again before you use this scan." }
+        guard report.estimatedError != nil else { return "To get an estimated error: \(report.missing.joined(separator: ", "))." }
         return "Estimated error, from \(result.count) distances you measured by hand"
     }
 
@@ -92,13 +89,13 @@ struct LOABadge: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .lastTextBaseline, spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(result.isHeld || !result.isEnough ? .title2.bold() : .largeTitle.bold()).tracking(-1).foregroundStyle(Theme.ink)
+                    Text(title).font(report.estimatedError == nil ? .title2.bold() : .largeTitle.bold()).tracking(-1).foregroundStyle(Theme.ink)
                     Text(detail).font(.footnote).foregroundStyle(Theme.sub)
                 }
                 Spacer()
-                GradeTag(result: result)
+                GradeTag(report: report)
             }
-            if result.scaleApplied, !result.isHeld {
+            if result.scaleApplied, report.status == .checked {
                 Text("With a size correction it would be ±\(Fmt.mm(result.u95)). Your scan and files are not corrected, so that number is not valid for them.")
                     .font(.footnote).foregroundStyle(Theme.warnText)
             }

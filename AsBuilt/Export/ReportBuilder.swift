@@ -41,8 +41,19 @@ enum ReportBuilder {
 
     static func areaLine(_ c: ReportContext) -> String? {
         guard let dir = c.scanDir, ScanArea.region(in: dir) != nil else { return nil }
+        if ScanArea.isUnreadable(in: dir) { return ScanArea.unreadable }
         return "The operator marked a part of this scan as the area that matters. "
             + (ScanArea.limitsFiles ? "What lies outside it is not in the files; the original scan is kept complete." : "The exported files still contain the whole scan.")
+            + (edgeLine(in: dir).map { " " + $0 } ?? "")
+    }
+
+    /// Names the elements that lie partly in the scan area and are still not in the files. Nil when there are none.
+    static func edgeLine(in dir: URL) -> String? {
+        let all = BoxElement.withIDs(BoxElement.layout(in: dir) ?? []).filter { !$0.isLeftOut && !$0.isWaiting }
+        let names = BoxElement.crossing(all, ScanArea.region(in: dir)).map(\.name)
+        guard !names.isEmpty else { return nil }
+        let shown = names.prefix(8).joined(separator: ", ") + (names.count > 8 ? " and \(names.count - 8) more" : "")
+        return "Only a small part of these elements lies in the area, so they are left out: \(shown)."
     }
 
     /// Plain lines describing each repeat pass, held areas and the user's decisions.

@@ -261,7 +261,7 @@ struct ScanViewer: View {
 
     @ViewBuilder private var areaPanel: some View {
         if let area = model.area {
-            let saved = area.region == model.region
+            let saved = area.region == model.region && areaError == nil
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Text(area.isWhole ? "Whole scan" : "Scan area").font(.headline)
@@ -305,7 +305,10 @@ struct ScanViewer: View {
     private func loadArea() {
         guard let d = model.data else { return }
         areaError = nil
-        let region = ScanArea.region(in: dir)
+        // A damaged area must not hide the scan here: this is where it is set again.
+        let isDamaged = ScanArea.isUnreadable(in: dir)
+        let region = isDamaged ? nil : ScanArea.region(in: dir)
+        if isDamaged { areaError = "The saved area cannot be read. Set it again, or choose Whole scan and then Use this area." }
         if model.area == nil {
             let p = d.cloud.positions
             model.setArea(ScanArea(angle: -d.layers.yaw, points: (0..<d.cloud.count).lazy.map { Vec3(Double(p[3 * $0]), Double(p[3 * $0 + 1]), Double(p[3 * $0 + 2])).zUp }))

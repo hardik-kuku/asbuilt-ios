@@ -112,12 +112,12 @@ final class ReportPDF {
 
     private func stats() {
         var items: [(String, String)] = []
-        if let r = c.checkup?.result {
+        if let r = c.checkup?.current(with: c.references).result {
             if r.isHeld { items.append(("HOLD", "Checks conflict, no accuracy given")) }
-            else if let error = r.reportedError, let grade = r.reportedGrade {
-                items.append(("±\(Fmt.mm(error))", "\(accuracyReport.status == .checked ? "Estimated" : "Preliminary"), \(r.count) checked distances"))
+            else if let error = accuracyReport.estimatedError, let grade = accuracyReport.grade {
+                items.append(("±\(Fmt.mm(error))", "Estimated, \(r.count) checked distances"))
                 items.append((grade.rawValue, "Band \(grade.band), indicative"))
-            } else { items.append(("Too few checks", "\(r.count) of at least \(AccuracyResult.enough) distances, no grade")) }
+            } else { items.append(("Not complete", "\(r.count) checked \(r.count == 1 ? "distance" : "distances"), no accuracy given yet")) }
         } else { items.append(("Not checked", "No accuracy grade")) }
         items.append((c.scan.pointCount.formatted(), "Points, \(c.scan.passCount) \(c.scan.passCount == 1 ? "pass" : "passes")"))
         let w = width / CGFloat(items.count)
@@ -243,7 +243,8 @@ final class ReportPDF {
 
     private func accuracy() {
         let items = c.references.measuredItems
-        let matches = c.checkup?.matches ?? []
+        let checkup = c.checkup?.current(with: c.references)
+        let matches = checkup?.used(with: c.references) ?? []
         if number == 1 || y > bottom - 200 { newPage() }
         text("Accuracy checks", 22, .bold, navy, kern: -0.6, gap: 8)
         if let m = c.references.meter {
@@ -255,7 +256,13 @@ final class ReportPDF {
             return
         }
         let cols: [CGFloat] = [0.32, 0.15, 0.15, 0.16, 0.22]
-        func row(_ cells: [String], header: Bool = false) {
+        // A very long name is cut, so that a row always fits on a page.
+        func short(_ s: String) -> String {
+            let line = s.components(separatedBy: .newlines).joined(separator: " ")
+            return line.count > 200 ? line.prefix(199) + "…" : line
+        }
+        func row(_ whole: [String], header: Bool = false) {
+            let cells = whole.map(short)
             var x = margin, h: CGFloat = 0
             let top = y + 6
             var heights: [CGFloat] = []
@@ -278,7 +285,7 @@ final class ReportPDF {
             } else { row([item.name, Fmt.m(v), "–", "Not checked", "–"]) }
         }
         y += 12
-        if let r = c.checkup?.result {
+        if let r = checkup?.result {
             text((r.isHeld ? "Measured values, not a grade: " : "") + "Bias \(Fmt.signedMM(r.bias)) · RMS \(Fmt.mm(r.rmsRaw)) · largest error \(Fmt.mm(r.maxAbsRaw))"
                  + (r.repeatability.map { " · pass to pass ±\(Fmt.mm($0))" } ?? "") + (r.rmsLeaveOneOut.map { " · leave-one-out RMS \(Fmt.mm($0)) with a tried size correction, not valid for the files" } ?? ""), 10.5, gap: 6)
             for w in r.warnings { text(w, 10, colour: amber) }

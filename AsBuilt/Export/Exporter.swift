@@ -150,6 +150,9 @@ enum Exporter {
         /// The layout with what the LiDAR saw at each wall. Scans without that evidence have no findings.
         func walls() throws -> WallReview.Comparison {
             if let wallsCache { return wallsCache }
+            if ElementEdits.warning(scanDir) != nil {
+                throw ExportError(message: "Your corrected elements could not be read. Open the elements, check them and save once, then export again")
+            }
             guard let e = BoxElement.approved(in: scanDir), !e.isEmpty else {
                 throw ExportError(message: area == nil ? "This scan has no elements" : "No element lies inside the scan area")
             }

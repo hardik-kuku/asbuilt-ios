@@ -87,8 +87,8 @@ public struct AccuracyResult: Codable, Sendable {
     public var fileError: Double { scaleApplied ? max(2 * rmsRaw, referenceAccuracy) : u95 }
     public var fileGrade: LOAClass { LOAClass.classify(u95: fileError) }
 
-    /// The only figure and grade that may be shown or written to a file. Nil when the evidence conflicts or when too few
-    /// distances were checked.
+    /// The only figure and grade that may ever be shown or written to a file. Nil when the evidence conflicts or when too
+    /// few distances were checked. The app also asks for a tested tool and repeated readings: see `AccuracyReport`.
     public var reportedError: Double? { isHeld || !isEnough ? nil : fileError }
     public var reportedGrade: LOAClass? { reportedError.map(LOAClass.classify(u95:)) }
 }

@@ -126,7 +126,7 @@ struct ReferencesView: View {
         if isOwnTool {
             VStack(alignment: .leading, spacing: 6) {
                 FieldBox(label: "Accuracy of your tool in mm. Look for ± in its manual.", prompt: "For example, 2", text: $ownAccuracy, keyboard: .decimalPad)
-                    .onChange(of: ownAccuracy) { _, text in if let v = Self.accuracy(text) { refs.meter?.accuracyMM = v } }
+                    .onChange(of: ownAccuracy) { _, text in if let v = Self.accuracy(text), var tool = refs.meter, tool.accuracyMM != v { tool.accuracyMM = v; refs.choose(tool) } }
                 if Self.accuracy(ownAccuracy) == nil {
                     Text("Type a number from 0.01 to 50. Until then the app uses ±\(String(format: "%g", refs.meter?.accuracyMM ?? 3)) mm.")
                         .font(.footnote).foregroundStyle(Theme.redText)
@@ -187,7 +187,7 @@ struct ReferencesView: View {
                 .font(.footnote).foregroundStyle(Theme.sub)
             if refs.selfTestIsForThisTool { readings(refs.selfTest) }
             else if let old = refs.selfTestTool, !refs.selfTest.isEmpty {
-                Text("The saved test was made with \(old). Test this tool too.").font(.footnote).foregroundStyle(Theme.warnText)
+                Text("The saved test was made with \(old)\(refs.selfTestToolMM.map { ", ±\(String(format: "%g", $0)) mm" } ?? ""). Test this tool too.").font(.footnote).foregroundStyle(Theme.warnText)
             }
             if refs.selfTestIsForThisTool, refs.selfTest.count >= 3 {
                 Label(refs.selfTestPassed ? "Your tool is steady" : "The readings are too different. Remove them and test again.",

@@ -25,8 +25,21 @@ enum ScanRecovery {
                     Diagnostics.log("scan_rescue_failed", ["scan": Diagnostics.shortID(scan.folderName), "error": error.localizedDescription])
                 }
             }
+            await finishDecisions(store, project)
         }
         return count
+    }
+
+    /// Decisions about held parts that were cut off while they were saved.
+    private static func finishDecisions(_ store: ProjectStore, _ project: ProjectRecord) async {
+        for scan in store.scans(in: project) where scan.kind == .dense {
+            let dir = store.url(for: scan, in: project), id = Diagnostics.shortID(scan.folderName)
+            do {
+                guard let points = try await Task.detached(priority: .utility, operation: { try HeldReview.finish(in: dir) }).value else { continue }
+                Diagnostics.log("held_decision_finished", ["scan": id, "points": points])
+                store.reload()
+            } catch { Diagnostics.log("held_decision_failed", ["scan": id, "error": error.localizedDescription]) }
+        }
     }
 
     private static func rescued(_ scan: ScanRecord, in dir: URL) async throws -> ScanRecord? {

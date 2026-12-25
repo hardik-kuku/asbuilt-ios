@@ -105,10 +105,19 @@ struct ScanArea: Equatable {
 
     static func file(in dir: URL) -> URL { dir.appendingPathComponent("area.json") }
 
-    /// The area that was saved for a scan. Nil: the whole scan is wanted.
+    /// The area that was saved for a scan. Nil: the whole scan is wanted. When the saved area cannot be read, a region that
+    /// holds nothing: the files must not quietly contain what the user wanted to leave out.
     static func region(in dir: URL) -> ScanRegion? {
-        JSONIO.read(ScanRegion.self, from: file(in: dir)).flatMap { $0.isUnlimited ? nil : $0 }
+        if isUnreadable(in: dir) { return ScanRegion(lowest: 1, highest: 0) }
+        return JSONIO.read(ScanRegion.self, from: file(in: dir)).flatMap { $0.isUnlimited ? nil : $0 }
     }
+
+    /// An area was saved, but the file is damaged.
+    static func isUnreadable(in dir: URL) -> Bool {
+        FileManager.default.fileExists(atPath: file(in: dir).path) && JSONIO.read(ScanRegion.self, from: file(in: dir)) == nil
+    }
+
+    static let unreadable = "The saved scan area cannot be read, so nothing of the scan is exported. Open the 3D view, choose Area and set it again."
 
     /// The box as a region. Nil when it leaves nothing out.
     var region: ScanRegion? {
