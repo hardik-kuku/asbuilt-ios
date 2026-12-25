@@ -7,6 +7,11 @@ extension BoxElement {
         JSONIO.read([BoxElement].self, from: dir.appendingPathComponent("elements-edited.json"))
             ?? JSONIO.read([BoxElement].self, from: dir.appendingPathComponent("elements.json"))
     }
+
+    /// The layout without the elements the user left out, for files and reports.
+    static func approved(in dir: URL) -> [BoxElement]? {
+        layout(in: dir).map { list in withIDs(list).filter { !$0.isLeftOut } }
+    }
 }
 
 extension WallFinding {
@@ -50,7 +55,7 @@ enum WallReview {
     }
 
     static func load(_ dir: URL) -> Comparison? {
-        guard let elements = BoxElement.layout(in: dir), elements.contains(where: { $0.kind == .wall }),
+        guard let elements = BoxElement.approved(in: dir), elements.contains(where: { $0.kind == .wall }),
               let seen = surface(in: dir) else { return nil }
         return Comparison(elements: elements, findings: WallCheck.findings(elements, surface: seen))
     }

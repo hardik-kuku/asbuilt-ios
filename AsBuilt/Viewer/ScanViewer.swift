@@ -52,6 +52,10 @@ struct ScanViewer: View {
         .background(Theme.bg.ignoresSafeArea())
         .task { await load() }
         .onChange(of: model.tool) { _, tool in if tool == .measure { loadFull() } }
+        // Every point is only needed for measuring, and can be read again.
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+            if model.tool != .measure, !loadingFull { full = nil }
+        }
         .onChange(of: photoColour) { _, v in model.photoColour = v }
         .onChange(of: surfaces) { _, _ in clear() }
         .sheet(item: $picture) { ShareSheet(items: [$0.image]) }

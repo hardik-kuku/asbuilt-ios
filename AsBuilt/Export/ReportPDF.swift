@@ -134,6 +134,7 @@ final class ReportPDF {
     private func openItems() -> [String] {
         var out: [String] = []
         if let holds = c.checkup?.result?.holds { out += holds }
+        if let layout = c.scanDir.flatMap(ElementEdits.warning) { out.append(layout) }
         out += (ReportBuilder.repeatPassLines(c) ?? []).filter { $0.contains("still undecided") && !$0.contains("still undecided: 0") }
             .map { $0.trimmingCharacters(in: .whitespaces) }
         if let n = walls?.open, n > 0 { out.append("Walls that do not clearly match the LiDAR surface: \(n). See the floor plan page.") }
@@ -148,11 +149,11 @@ final class ReportPDF {
 
     private func plan() {
         guard let dir = c.scanDir,
-              let elements = BoxElement.layout(in: dir) else { return }
-        let shown = elements.filter { $0.kind != .object && $0.length > 0 }
+              let elements = BoxElement.approved(in: dir) else { return }
+        // As in the DXF and IFC: nothing that was left out, and risers as what they are.
+        let shown = elements.filter { $0.kind != .object && $0.isValid }.map(\.asRiser)
         func corners(_ e: BoxElement) -> [Vec3] {
-            let n = e.planNormal * (max(e.thickness, 0.02) / 2)
-            return [e.planStart + n, e.planEnd + n, e.planEnd - n, e.planStart - n]
+            e.planOutline()
         }
         let pts = shown.flatMap(corners).filter { $0.x.isFinite && $0.y.isFinite }
         guard let minX = pts.map(\.x).min(), let maxX = pts.map(\.x).max(),
@@ -202,7 +203,7 @@ final class ReportPDF {
                 let p = at(e.center), a = at(e.planStart), b = at(e.planEnd)
                 var angle = atan2(b.y - a.y, b.x - a.x)
                 if angle > .pi / 2 + 0.01 { angle -= .pi } else if angle <= -.pi / 2 + 0.01 { angle += .pi }
-                let label = NSAttributedString(string: (order(e) == 2 ? "\(e.name) · " : "") + Fmt.m(e.length),
+                let label = NSAttributedString(string: (order(e) == 2 ? "\(e.name)\(e.isUnchecked ? " ?" : "") · " : "") + Fmt.m(e.length),
                                                attributes: attributes(8, .medium, order(e) == 2 ? redText : ink))
                 let s = label.size()
                 cg.saveGState()
@@ -217,8 +218,10 @@ final class ReportPDF {
         }
         y = box.maxY + 8
         let assumed = shown.contains { $0.kind == .wall && $0.isThicknessAssumed }
-        let edited = dir.appendingPathComponent("elements-edited.json").isReachable
+        let edited = dir.appendingPathComponent("elements-edited.json").isReachable && ElementEdits.warning(dir) == nil
         var caption = "Lengths in metres from the scan" + (edited ? " and manual edits" : "") + ", not to a fixed scale. Overhead or added elements are dashed red."
+        let unchecked = shown.filter(\.isUnchecked).count
+        if unchecked > 0 { caption += " \(unchecked) of the elements were found by the app and not checked by a person (marked ?)." }
         if assumed { caption += " Wall thickness was not observed and is drawn at an assumed value." }
         if anyHidden { caption += " Light parts of a wall were hidden from the scanner; their position was not measured." }
         text(caption, 9, colour: grey, gap: 14)

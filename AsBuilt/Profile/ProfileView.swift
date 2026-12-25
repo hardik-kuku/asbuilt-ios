@@ -42,7 +42,7 @@ struct ProfileView: View {
                     Button("How it works", systemImage: "questionmark.circle") { help = true }.buttonStyle(.secondaryAction)
                     Button("Privacy", systemImage: "hand.raised") { privacy = true }.buttonStyle(.secondaryAction)
                     SectionTitle("Field test")
-                    Button("Share diagnostics log", systemImage: "stethoscope") {
+                    Button("Look at and share diagnostics", systemImage: "stethoscope") {
                         diagnostics = SharedFiles(urls: Diagnostics.prepareShare(projectsRoot: projects.root))
                     }
                     .buttonStyle(.secondaryAction)
@@ -79,7 +79,7 @@ struct ProfileView: View {
             .sheet(item: $preview) { QuickLookView(url: $0.url).ignoresSafeArea() }
             .sheet(isPresented: $help) { HelpView() }
             .sheet(isPresented: $privacy) { HelpView(start: .privacy) }
-            .sheet(item: $diagnostics) { ShareSheet(items: $0.urls) }
+            .sheet(item: $diagnostics) { DiagnosticsPreview(files: $0.urls) }
             .alert("Profile", isPresented: Binding(get: { store.error != nil }, set: { if !$0 { store.error = nil } })) {
                 Button("OK") { store.error = nil }
             } message: { Text(store.error ?? "") }

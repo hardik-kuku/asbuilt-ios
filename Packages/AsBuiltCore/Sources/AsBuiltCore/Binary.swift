@@ -1,11 +1,14 @@
 import Foundation
 
-public enum FormatError: Error, CustomStringConvertible {
+public enum FormatError: LocalizedError, CustomStringConvertible {
     case empty(String)
     case notPLY
     case unsupported(String)
     case truncated
     case badFile(String)
+
+    /// The app shows `localizedDescription`, which would otherwise be a bare code.
+    public var errorDescription: String? { description }
 
     public var description: String {
         switch self {

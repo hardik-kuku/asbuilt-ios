@@ -78,22 +78,25 @@ public enum GLB {
     public static func points(_ cloud: PointCloud, maxPoints: Int = 5_000_000) throws -> Data {
         guard !cloud.isEmpty else { throw FormatError.empty("point cloud") }
         let c = cloud.subsampled(maxPoints: maxPoints)
-        var rgba = [UInt8]()
+        // glTF wants linear vertex colours; photo colours are sRGB. 16 bits, or dark areas would lose their steps.
+        let linear = (0...255).map { (v: Int) -> UInt16 in
+            let s = Double(v) / 255
+            return UInt16(((s <= 0.04045 ? s / 12.92 : pow((s + 0.055) / 1.055, 2.4)) * 65535).rounded())
+        }
+        var rgba = [UInt16]()
         rgba.reserveCapacity(c.count * 4)
         for i in 0..<c.count {
-            rgba.append(c.colors[3 * i])
-            rgba.append(c.colors[3 * i + 1])
-            rgba.append(c.colors[3 * i + 2])
-            rgba.append(255)
+            for k in 0..<3 { rgba.append(linear[Int(c.colors[3 * i + k])]) }
+            rgba.append(65535)
         }
         return try build(positions: c.positions, colorsRGBA: rgba, indices: nil, mode: 0)
     }
 
-    static func build(positions: [Float], colorsRGBA: [UInt8]?, indices: [UInt32]?, mode: Int) throws -> Data {
+    static func build(positions: [Float], colorsRGBA: [UInt16]?, indices: [UInt32]?, mode: Int) throws -> Data {
         let vertexCount = positions.count / 3
         guard vertexCount > 0 else { throw FormatError.empty("geometry") }
 
-        var bin = ByteWriter(capacity: positions.count * 4 + (colorsRGBA?.count ?? 0) + (indices?.count ?? 0) * 4)
+        var bin = ByteWriter(capacity: positions.count * 4 + (colorsRGBA?.count ?? 0) * 2 + (indices?.count ?? 0) * 4)
         var minP: [Double] = [Double.infinity, Double.infinity, Double.infinity]
         var maxP: [Double] = [-Double.infinity, -Double.infinity, -Double.infinity]
         for i in 0..<(vertexCount * 3) {
@@ -114,9 +117,9 @@ public enum GLB {
 
         if let colors = colorsRGBA, colors.count == vertexCount * 4 {
             let offset = bin.count
-            bin.append(colors)
-            bufferViews.append(["buffer": 0, "byteOffset": offset, "byteLength": colors.count, "target": 34962])
-            accessors.append(["bufferView": bufferViews.count - 1, "componentType": 5121, "normalized": true,
+            for v in colors { bin.u16(v) }
+            bufferViews.append(["buffer": 0, "byteOffset": offset, "byteLength": colors.count * 2, "target": 34962])
+            accessors.append(["bufferView": bufferViews.count - 1, "componentType": 5123, "normalized": true,
                               "count": vertexCount, "type": "VEC4"])
             attributes["COLOR_0"] = accessors.count - 1
         }

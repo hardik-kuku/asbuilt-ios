@@ -120,7 +120,7 @@ final class ProjectStore: ObservableObject {
         let dir = url(for: project), name = current(project).name, free = Diagnostics.freeBytes
         let short = Diagnostics.shortID(project.folderName)
         do {
-            let zip = try await Task.detached(priority: .userInitiated) { try ProjectZip.make(dir, name: name, free: free) }.value
+            let zip = try await Task.detached(priority: .userInitiated) { try ProjectBackup.pack(dir, name: name, free: free) }.value
             Diagnostics.log("project_backup", ["project": short])
             return zip
         } catch {
@@ -129,7 +129,7 @@ final class ProjectStore: ObservableObject {
         }
     }
 
-    /// Adds a backup folder as a new project. Projects that are here already are not touched.
+    /// Adds a backup, a ZIP file or a folder, as a new project. Projects that are here already are not touched.
     func restore(from folder: URL) async throws -> ProjectBackup.Restored {
         let root = root, names = Set(projects.map(\.name)), free = Diagnostics.freeBytes
         let done = try await Task.detached(priority: .userInitiated) {

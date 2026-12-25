@@ -64,7 +64,6 @@ public final class PassAligner {
         closed = pieces
         closedPasses += 1
         run += 1
-        isAfterBreak = false
 
         let judged = pieces.indices.filter { pieces[$0].scan.isJudged }
         var outcomes: [PassMatcher.Outcome] = []
@@ -88,6 +87,8 @@ public final class PassAligner {
             outcome(of: k, in: pieces, judged: judged, outcomes: outcomes)
         }
         for (piece, o) in zip(pieces, all) where !o.state.isHeld { extend(with: piece, leavingOut: o.changed) }
+        // When the end of this pass did not fit, the phone may still be off in the next one. An empty pass changes nothing.
+        if let last = all.last { isAfterBreak = last.state.isHeld }
         return result(pieces, all, noise: noise, tolerance: tolerance)
     }
 

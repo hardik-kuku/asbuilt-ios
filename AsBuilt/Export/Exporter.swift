@@ -112,7 +112,7 @@ enum Exporter {
         /// The layout with what the LiDAR saw at each wall. Scans without that evidence have no findings.
         func walls() throws -> WallReview.Comparison {
             if let wallsCache { return wallsCache }
-            guard let e = BoxElement.layout(in: scanDir) else { throw ExportError(message: "elements.json missing") }
+            guard let e = BoxElement.approved(in: scanDir) else { throw ExportError(message: "elements.json missing") }
             let w = WallReview.load(scanDir) ?? WallReview.Comparison(elements: e, findings: e.map { _ in nil })
             wallsCache = w
             return w

@@ -18,6 +18,8 @@ struct ReportData: Codable {
     var repeatPassReview: [String]? = nil
     /// Walls compared with the LiDAR surface (optional for older readers).
     var wallCheck: [String]? = nil
+    /// Says when the corrected elements could not be read (optional for older readers).
+    var layoutWarning: String? = nil
 }
 
 /// Reports measurement checks and their limits separately from model completeness.
@@ -31,7 +33,8 @@ enum ReportBuilder {
                    checkup: c.checkup.map { ReportedCheckup($0, c.references) },
                    accuracy: accuracy, fieldVerified: accuracy.fieldVerified, statement: accuracy.statement,
                    repeatPassReview: repeatPassLines(c),
-                   wallCheck: c.scanDir.flatMap { WallReview.load($0) }.map { walls in WallReview.lines(walls).map { $0.text } })
+                   wallCheck: c.scanDir.flatMap { WallReview.load($0) }.map { walls in WallReview.lines(walls).map { $0.text } },
+                   layoutWarning: c.scanDir.flatMap(ElementEdits.warning))
     }
 
     /// Plain lines describing each repeat pass, held areas and the user's decisions.

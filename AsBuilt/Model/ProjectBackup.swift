@@ -1,4 +1,5 @@
 import Foundation
+import AsBuiltCore
 
 /// A complete copy of a project, and the way back.
 ///
@@ -30,24 +31,56 @@ enum ProjectBackup {
 
     // MARK: Backup
 
-    /// Copies the project into `work` and adds the list. Returns the folder to be packed.
-    static func stage(_ project: URL, in work: URL, free: Int?) throws -> URL {
-        let bytes = try files(in: project).reduce(0) { $0 + $1.bytes }
-        try checkSpace(2 * bytes, free: free) // the copy and the packed file
-        let copy = work.appendingPathComponent(project.lastPathComponent, isDirectory: true)
-        try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
-        try FileManager.default.copyItem(at: project, to: copy)
-        try? FileManager.default.removeItem(at: copy.appendingPathComponent(listName))
-        let source = try list(of: project), copied = try list(of: copy)
-        guard source == copied else { throw Problem(text: "The project changed while the backup was made. Close all scans and try again.") }
-        try JSONIO.write(List(made: Date(), files: copied), to: copy.appendingPathComponent(listName))
-        return copy
+    /// Packs the project into a new ZIP file in the temporary folder and reads it back. The project is only read.
+    static func pack(_ project: URL, name: String, free: Int?) throws -> URL {
+        let fm = FileManager.default
+        let folder = fm.temporaryDirectory.appendingPathComponent("backup", isDirectory: true)
+        try? fm.removeItem(at: folder) // an older backup that was shared already
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        let out = folder.appendingPathComponent("\(FileNames.safe(name)) backup \(FileNames.stamp()).zip")
+        do {
+            try pack(project, to: out, free: free)
+            return out
+        } catch {
+            try? fm.removeItem(at: out)
+            throw error
+        }
+    }
+
+    static func pack(_ project: URL, to out: URL, free: Int?) throws {
+        let all = try files(in: project).filter { $0.path != listName }
+        try checkSpace(all.reduce(0) { $0 + $1.bytes }, free: free)
+        let before = try list(of: project), top = project.lastPathComponent
+        let zip = try ZipWriter(url: out)
+        for f in all { try pool { try zip.add(file: f.url, as: "\(top)/\(f.path)") } }
+        try zip.add(JSONIO.encoder().encode(List(made: Date(), files: before)), as: "\(top)/\(listName)")
+        try zip.finish()
+        guard try list(of: project) == before else { throw Problem(text: "The project changed while the backup was made. Close all scans and try again.") }
+        let back = try ZipReader(url: out)
+        guard back.entries.count == all.count + 1 else { throw Problem(text: "The backup is not complete. Try again.") }
     }
 
     // MARK: Restore
 
-    /// Copies a backup folder into `root` as a new project.
+    /// Adds a backup to `root` as a new project: the ZIP file, or the folder that was unpacked from it.
     static func restore(from picked: URL, into root: URL, names: Set<String>, free: Int?) throws -> Restored {
+        var isFolder: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: picked.path, isDirectory: &isFolder) else { throw Problem(text: "The backup cannot be opened.") }
+        guard !isFolder.boolValue else { return try restore(folder: picked, into: root, names: names, free: free) }
+        let zip = try ZipReader(url: picked)
+        let parts = zip.entries.filter { !$0.path.hasPrefix("__MACOSX/") && !$0.path.hasSuffix(".DS_Store") }
+        // Before anything is written: a ZIP file says how large its files are, and unpacking stops at that size.
+        // Added in floating point, because a damaged file can claim any size.
+        try checkSpace(Int(min(parts.reduce(0.0) { $0 + Double($1.size) }, 1e15)), free: free)
+        let work = FileManager.default.temporaryDirectory.appendingPathComponent("unpack-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: work) }
+        try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+        for part in parts { try pool { try zip.extract(part, to: work.appendingPathComponent(part.path)) } }
+        // The unpacked files are ours, so they are moved and not copied again.
+        return try restore(folder: work, into: root, names: names, free: nil, move: true)
+    }
+
+    private static func restore(folder picked: URL, into root: URL, names: Set<String>, free: Int?, move: Bool = false) throws -> Restored {
         let fm = FileManager.default
         let source = try projectFolder(in: picked)
         guard var record = JSONIO.read(ProjectRecord.self, from: source.appendingPathComponent("project.json")) else {
@@ -57,7 +90,7 @@ enum ProjectBackup {
         try checkSpace(found.reduce(0) { $0 + $1.bytes }, free: free)
         let work = fm.temporaryDirectory.appendingPathComponent("restore-\(UUID().uuidString)", isDirectory: true)
         defer { try? fm.removeItem(at: work) }
-        try fm.copyItem(at: source, to: work)
+        if move { try fm.moveItem(at: source, to: work) } else { try fm.copyItem(at: source, to: work) }
 
         let known = JSONIO.read(List.self, from: work.appendingPathComponent(listName))
         if known == nil, fm.fileExists(atPath: work.appendingPathComponent(listName).path) {
@@ -69,7 +102,7 @@ enum ProjectBackup {
             guard wrong.isEmpty else {
                 throw Problem(text: "\(wrong.count) \(wrong.count == 1 ? "file" : "files") of this backup are missing or damaged, for example \(wrong[0]). Nothing was added.")
             }
-        } else {
+        } else if !move {
             guard try list(of: source) == copied else { throw Problem(text: "The folder changed while it was copied. Try again.") }
         }
         try? fm.removeItem(at: work.appendingPathComponent(listName))

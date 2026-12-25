@@ -108,7 +108,7 @@ struct HomeView: View {
                 }
             }
             .overlay { if restoring { ProgressView("Adding the backup").padding(24).background(Theme.bg, in: RoundedRectangle(cornerRadius: Theme.radius)) } }
-            .fileImporter(isPresented: $choosing, allowedContentTypes: [.folder]) { result in
+            .fileImporter(isPresented: $choosing, allowedContentTypes: [.zip, .folder]) { result in
                 switch result {
                 case .success(let folder): restore(folder)
                 case .failure(let error): restored = error.localizedDescription
@@ -144,7 +144,7 @@ struct HomeView: View {
             do {
                 let done = try await store.restore(from: folder)
                 restored = done.isComplete ? "\"\(done.record.name)\" was added. All its files are complete."
-                    : "\"\(done.record.name)\" was added. This folder has no list of its files, so the app cannot tell if something is missing."
+                    : "\"\(done.record.name)\" was added. This backup has no list of its files, so the app cannot tell if something is missing."
             } catch { restored = error.localizedDescription }
         }
     }

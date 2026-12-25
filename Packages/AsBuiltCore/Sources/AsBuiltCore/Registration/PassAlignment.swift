@@ -122,7 +122,8 @@ public struct PassAlignment: Codable, Sendable, Equatable {
             text.append("\(changed.count) place\(changed.count == 1 ? "" : "s") changed since an earlier scan (moved object, person or local double), kept separate")
         }
         if !text.isEmpty { return text.joined(separator: ". ") }
-        if pieces.contains(where: { $0.state == .confirmed }) { return "Fits the earlier scans; verify on site" }
+        // The first pass has only itself to be compared with.
+        if pass > 1, pieces.contains(where: { $0.state == .confirmed }) { return "Fits the earlier scans; verify on site" }
         return pass == 1 ? "Baseline saved" : "New area added. It shares too little with earlier scans to check its position"
     }
 }

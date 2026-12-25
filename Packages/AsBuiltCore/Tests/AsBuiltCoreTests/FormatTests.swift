@@ -383,6 +383,109 @@ final class PlanFormatTests: XCTestCase {
         XCTAssertTrue(ifc.contains("Thickness not observed; 0.050000 m placeholder"), "door with no thickness")
     }
 
+    private var hard: [BoxElement] { FixtureExportTests.hard }
+    private func hardIFC() -> String { IFCWriter.build(elements: hard, projectName: "Büro 東京", fileName: "h.ifc") }
+
+    /// The line of the element with this name.
+    private func line(_ name: String, in ifc: String) throws -> String {
+        String(try XCTUnwrap(ifc.split(separator: "\n").first { $0.contains("'\(name)'") && !$0.contains("PROPERTY") }, name))
+    }
+
+    func testIFCKeepsRoundSlopingUprightAndSmallElements() throws {
+        let ifc = hardIFC()
+        // Column, two risers, small pipe, round duct.
+        XCTAssertEqual(count("IFCCIRCLEPROFILEDEF", in: ifc), 5)
+        XCTAssertTrue(ifc.contains("IFCDIRECTION((0.866025,0.000000,0.500000))"), "30 degree beam")
+        XCTAssertTrue(ifc.contains("IFCDIRECTION((-0.173648,0.000000,0.984808))"), "10 degree roof")
+        XCTAssertTrue(ifc.contains(",0.005000);"), "a pipe of 10 mm")
+        XCTAssertTrue(try line("Small pipe", in: ifc).contains("=IFCPIPESEGMENT("))
+        XCTAssertTrue(try line("Sloping roof", in: ifc).contains(".ROOF."))
+    }
+
+    func testIFCUsesTheTypeAndNotTheName() throws {
+        let ifc = hardIFC()
+        XCTAssertTrue(try line("Sprinkler valve", in: ifc).contains("=IFCDISTRIBUTIONELEMENT("), "the name alone says nothing")
+        XCTAssertEqual(count("IFCSWITCHINGDEVICE", in: ifc), 1)
+        XCTAssertTrue(ifc.contains("'Büro".replacingOccurrences(of: "ü", with: "\\X2\\00FC\\X0\\")))
+        XCTAssertTrue(ifc.contains("\\X2\\67714EAC\\X0\\"), "Tokyo in its own script")
+        XCTAssertTrue(ifc.utf8.allSatisfy { $0 < 127 })
+    }
+
+    func testExportsSayWhatIsUncheckedLeftOutOrMissing() throws {
+        let ifc = hardIFC(), dxf = PlanDrawing.dxf(hard)
+        XCTAssertTrue(try line("Detected beam", in: ifc).contains("not checked by a person"))
+        XCTAssertTrue(ifc.contains("'Review',$,IFCTEXT('Not checked by a person')"))
+        XCTAssertFalse(ifc.contains("'Left out'"))
+        XCTAssertTrue(ifc.contains("Not included, no valid size: No size."))
+        XCTAssertTrue(dxf.contains("\nS-BEAM-UNCHECKED\n"))
+        XCTAssertFalse(dxf.contains("Left out"))
+        XCTAssertTrue(dxf.contains("1 ELEMENT(S) WERE LEFT OUT"))
+        XCTAssertTrue(dxf.contains("NO VALID SIZE: NO SIZE."))
+        let plain = PlanDrawing.dxf(PlanTools.solidWalls(room()))
+        XCTAssertFalse(plain.contains("UNCHECKED"))
+    }
+
+    /// Revit, Navisworks and other programs update a linked model by these IDs.
+    func testIFCKeepsItsIDsWhenExportedAgain() {
+        func ids(_ ifc: String) -> [String] {
+            ifc.split(separator: "\n").compactMap { line in
+                guard let at = line.range(of: "('") else { return nil }
+                let id = line[at.upperBound...].prefix(23)
+                return id.count == 23 && id.last == "'" ? String(id.dropLast()) : nil
+            }
+        }
+        let first = ids(hardIFC())
+        XCTAssertGreaterThan(first.count, 40)
+        XCTAssertEqual(Set(first).count, first.count, "no ID twice")
+        XCTAssertEqual(first, ids(hardIFC()))
+        var moved = BoxElement.withIDs(hard)
+        moved[4].center.x += 1
+        let second = ids(IFCWriter.build(elements: moved, projectName: "Büro 東京", fileName: "h.ifc"))
+        XCTAssertEqual(first, second, "an element that was moved is still the same element")
+    }
+
+    func testDXFDrawsRoundAndSlopingElementsAtTheirRealSize() {
+        let dxf = PlanDrawing.dxf(hard)
+        XCTAssertEqual(dxf.components(separatedBy: "\nAcDbCircle\n").count - 1, 3, "column and two risers")
+        XCTAssertTrue(dxf.contains("\nAcDbCircle\n10\n2.0000\n20\n2.0000\n30\n0.0\n40\n0.2000\n"))
+        XCTAssertTrue(dxf.contains("DIA 0.010 L 5.000"))
+        XCTAssertTrue(dxf.contains("SLOPE 30.0 DEG"))
+        XCTAssertTrue(dxf.contains("\n3.5050\n"), "a 10 mm pipe is drawn 10 mm wide")
+        XCTAssertTrue(dxf.contains("\\U+4F60\\U+597D"))
+        XCTAssertFalse(dxf.lowercased().contains("nan"))
+    }
+
+    func testDXFCutsWallsAtDoorsAndInventsNoSwing() {
+        let wall = BoxElement(kind: .wall, name: "W", center: Vec3(3, 0, 1.5), xAxis: Vec3(1, 0, 0), length: 6, height: 3, thickness: 0.2)
+        let door = BoxElement(kind: .door, name: "D", center: Vec3(1.5, 0, 1), xAxis: Vec3(1, 0, 0), length: 1, height: 2, thickness: 0)
+        func lines(_ dxf: String, _ layer: String) -> [[Double]] {
+            dxf.components(separatedBy: "\n0\nLINE\n").dropFirst().filter { $0.contains("\n8\n\(layer)\n") }.map { part in
+                let rows = part.components(separatedBy: "\n")
+                let start = rows.firstIndex(of: "AcDbLine")! + 1
+                return [1, 3, 7, 9].map { Double(rows[start + $0])! }
+            }
+        }
+        let dxf = PlanDrawing.dxf([wall, door])
+        let drawn = lines(dxf, "A-WALL")
+        XCTAssertEqual(drawn.count, 8, "two pieces of wall")
+        XCTAssertFalse(drawn.contains { min($0[0], $0[2]) < 1.5 && max($0[0], $0[2]) > 1.5 }, "nothing crosses the door")
+        XCTAssertEqual(lines(dxf, "A-DOOR"), [[1, 0, 2, 0]], "closed door, no leaf")
+        XCTAssertTrue(dxf.contains("SWING WERE NOT MEASURED"))
+        XCTAssertEqual(PlanDrawing.remaining(5, [1...2, 1.5...3, 4.9995...5]), [0...1, 3...4.9995])
+        XCTAssertEqual(PlanDrawing.remaining(5, [0...5]), [])
+    }
+
+    func testGLBColoursAreLinear() throws {
+        var cloud = PointCloud()
+        cloud.append(.zero, r: 0, g: 128, b: 255)
+        let bytes = [UInt8](try GLB.points(cloud))
+        // Black, middle grey (21.6 % of the light) and white, then opacity.
+        let expected: [UInt16] = [0, 14146, 65535, 65535]
+        let wanted = expected.flatMap { [UInt8($0 & 255), UInt8($0 >> 8)] }
+        XCTAssertTrue(bytes.indices.contains { Array(bytes[$0...].prefix(8)) == wanted })
+        XCTAssertTrue(String(decoding: bytes, as: UTF8.self).contains("\"componentType\":5123"))
+    }
+
     func testIFCGuid() {
         let zero = UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
         XCTAssertEqual(IFCGuid.compress(zero), String(repeating: "0", count: 22))

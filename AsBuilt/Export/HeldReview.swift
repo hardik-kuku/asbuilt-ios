@@ -109,14 +109,17 @@ enum HeldReview {
                 areaSize = report.regionSize
             }
         }
-        var scan = JSONIO.read(ScanRecord.self, from: record)
+        let voxelSize = JSONIO.read(ScanRecord.self, from: record)?.voxelSize ?? 0.01
         var model = try readCloud("fused-original.ply", dir)
         model = HeldAreaMerge.reviewedCloud(original: model, held: areas, regionSize: areaSize, ledger: ledger)
-        model = ReviewedModel.cloud(original: model, held: parts, ledger: ledger, voxelSize: scan?.voxelSize ?? 0.01)
+        model = ReviewedModel.cloud(original: model, held: parts, ledger: ledger, voxelSize: voxelSize)
         try PLY.pointCloud(model).write(to: fused, options: .atomic)
         try JSONIO.write(ledger, to: file("held-review.json", dir))
-        scan?.pointCount = model.count
-        if let scan { try JSONIO.write(scan, to: record) }
+        // Read again: the scan may have been renamed while the cloud was rebuilt.
+        if var scan = JSONIO.read(ScanRecord.self, from: record) {
+            scan.pointCount = model.count
+            try JSONIO.write(scan, to: record)
+        }
         return model.count
     }
 

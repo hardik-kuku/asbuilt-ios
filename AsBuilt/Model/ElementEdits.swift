@@ -29,6 +29,12 @@ struct ElementEdits {
         return out
     }
 
+    /// For reports and files: the corrected layout exists but the captured one had to be used.
+    static func warning(_ dir: URL) -> String? {
+        guard load(dir)?.isFallback == true else { return nil }
+        return "The corrected elements of this scan could not be read. The elements from the scan are used, without your corrections."
+    }
+
     var isChanged: Bool { elements != saved }
     var canUndo: Bool { !earlier.isEmpty }
     subscript(id: UUID?) -> BoxElement? { elements.first { $0.id == id } }
@@ -138,7 +144,7 @@ struct ElementEdits {
     // MARK: Selecting
 
     static func isShown(_ e: BoxElement) -> Bool { e.isValid && !e.isLeftOut }
-    static func isUnchecked(_ e: BoxElement) -> Bool { e.origin == .detected && e.review == nil }
+    static func isUnchecked(_ e: BoxElement) -> Bool { e.isUnchecked }
 
     struct Hit: Equatable {
         let id: UUID

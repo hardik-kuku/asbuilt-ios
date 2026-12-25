@@ -104,7 +104,7 @@ struct HelpView: View {
         SectionTitle("What is stored on this iPhone")
         word("Projects", "Scans, the photos of an Object scan, your distances, project names, addresses, clients, notes and exported files.")
         word("Profile", "Your name, company, contact details and logo. They are printed on PDF reports when you switch that on.")
-        word("Diagnostics", "App events, errors, sizes and settings. Before sharing, the app takes out names, typed text and positions.")
+        word("Diagnostics", "App events, errors, sizes and settings. Before sharing, the app takes out names, typed text and positions, and shows you the files.")
         SectionTitle("What the app uses")
         word("Camera and LiDAR", "To scan and to measure. Only while a scan or measuring screen is open.")
         word("Bluetooth", "Only to read your laser meter.")
@@ -113,7 +113,7 @@ struct HelpView: View {
         SectionTitle("How to delete it")
         paragraph("Delete a scan or project in its list. Deleting the app deletes everything in it. Files you shared before are not deleted.")
         SectionTitle("Keep a copy")
-        paragraph("Open a project, tap the three dots, then Back up project. To bring it back, open the ZIP file once in the Files app. Then tap the arrows at the top of Projects, Add a backup, and choose the folder that was made.")
+        paragraph("Open a project, tap the three dots, then Back up project. To bring it back, tap the arrows at the top of Projects, then Add a backup, and choose the ZIP file.")
     }
 
     // MARK: Parts

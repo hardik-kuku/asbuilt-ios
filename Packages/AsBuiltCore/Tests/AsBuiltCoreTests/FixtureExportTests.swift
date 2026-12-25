@@ -32,6 +32,37 @@ final class FixtureExportTests: XCTestCase {
         ]
     }()
 
+    /// Shapes that are easy to get wrong: a round column, sloping and vertical runs, a 10 mm pipe, text that is not
+    /// English, elements that nobody checked, that were left out, or that have no size.
+    static let hard: [BoxElement] = {
+        let x = Vec3(1, 0, 0), y = Vec3(0, 1, 0), hand = "Manual entry"
+        func e(_ kind: BoxElement.Kind, _ name: String, _ c: Vec3, _ axis: Vec3, _ l: Double, _ h: Double, _ t: Double,
+               _ type: String? = nil, round: Bool = false, pitch: Double? = nil, origin: BoxElement.Origin = .manual) -> BoxElement {
+            BoxElement(kind: kind, name: name, center: c, xAxis: axis, length: l, height: h, thickness: t, category: type,
+                       confidence: origin == .manual ? hand : nil, section: round ? .round : nil, pitch: pitch, origin: origin)
+        }
+        var all = [
+            e(.wall, "Wall S", Vec3(3, -0.1, 1.5), x, 6, 3, 0.2), e(.wall, "Wall W", Vec3(-0.1, 2, 1.5), y, 4, 3, 0.2),
+            e(.door, "Door 1", Vec3(1.5, 0, 1.05), x, 0.9, 2.1, 0), e(.window, "Window 1", Vec3(4, 0, 1.6), x, 1.2, 1.2, 0),
+            e(.column, "Round column", Vec3(2, 2, 1.5), x, 0.4, 3, 0.4, round: true),
+            e(.column, "Square column", Vec3(4, 2, 1.5), Vec3(0.6, 0.8, 0), 0.4, 3, 0.4),
+            e(.beam, "Sloping beam", Vec3(3, 3, 2.7), x, 4, 0.4, 0.3, pitch: 30),
+            e(.pipe, "Riser", Vec3(5, 3, 1.5), x, 3, 0.11, 0.11, "drainPipe", round: true, pitch: 90),
+            e(.pipe, "Old riser", Vec3(5.5, 3, 1.5), x, 0.11, 3, 0.11),
+            e(.pipe, "Small pipe", Vec3(3, 3.5, 2.8), x, 5, 0.010, 0.010, "waterPipe", round: true),
+            e(.duct, "Round duct", Vec3(3, 1, 2.6), x, 5, 0.3, 0.3, "roundDuct", round: true),
+            e(.fireProtection, "Sprinkler valve", Vec3(1, 3, 1), x, 0.2, 0.2, 0.2),
+            e(.equipment, "स्विच 你好 Ø50 é", Vec3(1, 3.8, 1.2), x, 0.1, 0.1, 0.05, "lightSwitch"),
+            e(.slab, "Sloping roof", Vec3(3, 2, 3.3), x, 6, 0.15, 4, "roof", pitch: 10),
+            e(.beam, "Detected beam", Vec3(3, 1.5, 2.8), x, 6, 0.4, 0.3, origin: .detected),
+            e(.column, "Left out", Vec3(5, 1, 1.5), x, 0.3, 3, 0.3, origin: .detected),
+            e(.pipe, "No size", Vec3(5, 1, 1.5), x, 0, 0.1, 0.1)
+        ]
+        all[15].review = .leftOut
+        all[5].details = ElementDetails(mark: "C2", level: "Ground", material: "Concrete")
+        return all
+    }()
+
     func testWriteVerificationFixturesWhenRequested() throws {
         guard let path = ProcessInfo.processInfo.environment["ASBUILT_EXPORT_FIXTURE_DIR"] else { return }
         let directory = URL(fileURLWithPath: path, isDirectory: true)
@@ -55,6 +86,8 @@ final class FixtureExportTests: XCTestCase {
             ("sample.dxf", Data(PlanDrawing.dxf(elements).utf8)),
             ("sample.ifc", Data(IFCWriter.build(elements: elements, projectName: "Synthetic test", fileName: "sample.ifc").utf8)),
             ("room.ifc", Data(IFCWriter.build(elements: Self.room, projectName: "Synthetic room", fileName: "room.ifc").utf8)),
+            ("hard.ifc", Data(IFCWriter.build(elements: Self.hard, projectName: "Büro 東京", fileName: "hard.ifc").utf8)),
+            ("hard.dxf", Data(PlanDrawing.dxf(Self.hard).utf8)),
             ("README.txt", Data("Synthetic geometry only. All lengths are metres; expected X span is 4 m. Point cloud count: 4001. Mesh: 4 vertices, 2 triangles. DXF/IFC contain a 4 m wall and beam. STL coordinates are millimetres; STL does not carry a unit field. room.ifc is a 6.2 x 4.8 m room with every element type.\n".utf8))
         ]
         for (name, data) in outputs {

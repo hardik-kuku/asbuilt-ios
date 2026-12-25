@@ -37,7 +37,8 @@ struct ObjectCaptureScreen: View {
                 Spacer()
                 if reviewing { review } else { controls }
                 if reconstructionError {
-                    Button("Retry reconstruction") { reconstruct() }.buttonStyle(.primaryAction)
+                    Button("Build the model again") { reconstruct() }.buttonStyle(.primaryAction)
+                    Button("Close and keep the photos") { keepPhotos() }.buttonStyle(.secondaryAction)
                 }
             }
             .padding()
@@ -52,7 +53,8 @@ struct ObjectCaptureScreen: View {
             switch state {
             case .completed: reconstruct()
             case .failed(let e):
-                message = "Capture failed: \(e.localizedDescription). Close this scan and try again."
+                message = "The capture stopped: \(e.localizedDescription). The photos taken so far are kept."
+                reconstructionError = hasPhotos
                 Diagnostics.log("object_failed", ["step": "capture", "error": e.localizedDescription])
             default: break
             }
@@ -201,6 +203,17 @@ struct ObjectCaptureScreen: View {
     }
 
     // MARK: Model
+
+    private var hasPhotos: Bool {
+        !((try? FileManager.default.contentsOfDirectory(atPath: images.path)) ?? []).filter { !$0.hasPrefix(".") }.isEmpty
+    }
+
+    private func keepPhotos() {
+        var r = record
+        r.passCount = passes
+        r.notes = "The 3D model was not built. The photos are kept in this scan, in the folder Images."
+        done(r)
+    }
 
     private func reconstruct() {
         guard !rebuilding else { return }

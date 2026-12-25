@@ -120,6 +120,11 @@ public struct DXFWriter {
                   "11", f(b.x), "21", f(b.y), "31", "0.0"]
     }
 
+    public mutating func circle(_ center: Vec3, radius: Double, layer: String, color: Int) {
+        let header = entity("CIRCLE", layer: layer, color: color)
+        lines += header + ["100", "AcDbCircle", "10", f(center.x), "20", f(center.y), "30", "0.0", "40", f(radius)]
+    }
+
     public mutating func polygon(_ points: [Vec3], layer: String, color: Int) {
         guard points.count >= 2 else { return }
         for i in 0..<points.count {
@@ -128,11 +133,25 @@ public struct DXFWriter {
     }
 
     public mutating func text(_ s: String, at p: Vec3, height: Double, rotation: Double, layer: String, color: Int) {
-        let clean = String(s.unicodeScalars.map { $0.isASCII && $0.value >= 32 ? Character($0) : "?" })
+        let clean = Self.plain(s)
         let header = entity("TEXT", layer: layer, color: color)
         lines += header + ["100", "AcDbText",
                   "10", f(p.x), "20", f(p.y), "30", "0.0",
                   "40", f(height), "1", clean, "50", f(rotation), "100", "AcDbText"]
+    }
+
+    /// Text for a drawing: `\U+00E9` for everything outside plain ASCII, and no control codes by accident (`%%c`, `^`).
+    static func plain(_ s: String) -> String {
+        var out = ""
+        for scalar in s.unicodeScalars {
+            switch scalar.value {
+            case 0..<32: out += " "
+            case 94: out += "^ "
+            case 32...126: out.unicodeScalars.append(scalar)
+            default: for unit in String(scalar).utf16 { out += "\\U+" + String(format: "%04X", Int(unit)) }
+            }
+        }
+        return out.replacingOccurrences(of: "%%", with: "% %")
     }
 
     public func build() -> String {
@@ -167,106 +186,174 @@ public enum PlanDrawing {
     ///   (`WallFinding.unseen`). They go on a layer of their own. Empty when the walls were not checked.
     public static func dxf(_ elements: [BoxElement], unseen: [[ClosedRange<Double>]] = []) -> String {
         var d = DXFWriter()
-        var hasInferred = false
-        for (index, e) in elements.enumerated() {
+        var hasInferred = false, hasDoor = false, hasHeights = false
+        let selection = ExportSelection(elements)
+        // The caller's order is kept for `unseen`.
+        let hiddenParts = Dictionary(zip(BoxElement.withIDs(elements), elements.indices).map { ($0.id, unseen.indices.contains($1) ? unseen[$1] : []) },
+                                     uniquingKeysWith: { first, _ in first })
+        let all = selection.drawn, walls = all.filter { $0.kind == .wall }
+        // Where a wall is cut, in metres from its start.
+        var gaps: [UUID?: [ClosedRange<Double>]] = [:]
+        var hosts: [UUID?: BoxElement] = [:]
+        for e in all where e.kind == .door || e.kind == .window || e.kind == .opening {
+            guard let found = PlanTools.hostWall(of: e, among: walls) else { continue }
+            let wall = walls[found.index], from = wall.length / 2 + found.along - e.length / 2
+            hosts[e.id] = wall
+            // A niche does not go through the wall.
+            if ElementType.of(e).key == "niche" { continue }
+            gaps[wall.id, default: []].append(max(0, min(wall.length, from))...max(0, min(wall.length, from + e.length)))
+        }
+        let feet = walls.map(\.bottom).sorted()
+        let floor = feet.isEmpty ? nil : feet[(feet.count - 1) / 2]
+
+        for e in all {
             let a = e.planStart, b = e.planEnd
             let n = e.planNormal
             let angle = atan2(e.xAxis.y, e.xAxis.x) * 180 / Double.pi
             let readable = (angle > 90 || angle < -90) ? angle + 180 : angle
+            // What nobody has checked never shares a layer with what was measured or confirmed.
+            let layer = ElementType.of(e).layer + (e.isUnchecked ? "-UNCHECKED" : "")
             switch e.kind {
             case .wall:
                 let t = e.thickness
-                let hidden = unseen.indices.contains(index) ? unseen[index] : []
+                let hidden = hiddenParts[e.id] ?? []
                 if !hidden.isEmpty { hasInferred = true }
+                let cuts = gaps[e.id] ?? []
                 if t > 0.005 {
                     let o = n * (t / 2)
-                    let face = o * PlanTools.scannedSide(of: e, among: elements)
-                    if e.isThicknessAssumed {
-                        // Measured face on A-WALL; the assumed thickness on its own layer.
-                        wallFace(&d, a + face, b + face, hidden)
-                        d.polygon([a + o, b + o, b - o, a - o], layer: "A-WALL-ASSUMED-THK", color: 8)
-                    } else if hidden.isEmpty {
-                        d.polygon([a + o, b + o, b - o, a - o], layer: "A-WALL", color: 7)
-                    } else {
-                        wallFace(&d, a + face, b + face, hidden)
-                        d.line(b + face, b - face, layer: "A-WALL", color: 7)
-                        d.line(b - face, a - face, layer: "A-WALL", color: 7)
-                        d.line(a - face, a + face, layer: "A-WALL", color: 7)
+                    let face = o * PlanTools.scannedSide(of: e, among: all)
+                    for part in remaining(e.length, cuts) {
+                        let p = a + e.xAxis * part.lowerBound, q = a + e.xAxis * part.upperBound
+                        if e.isThicknessAssumed {
+                            // Measured face on A-WALL; the assumed thickness on its own layer.
+                            d.polygon([p + o, q + o, q - o, p - o], layer: "A-WALL-ASSUMED-THK", color: 8)
+                        } else if hidden.isEmpty {
+                            d.polygon([p + o, q + o, q - o, p - o], layer: layer, color: 7)
+                        } else {
+                            d.line(q + face, q - face, layer: layer, color: 7)
+                            d.line(q - face, p - face, layer: layer, color: 7)
+                            d.line(p - face, p + face, layer: layer, color: 7)
+                        }
                     }
+                    if e.isThicknessAssumed || !hidden.isEmpty { wallFace(&d, a + face, b + face, hidden, cuts, layer) }
                 } else {
-                    wallFace(&d, a, b, hidden)
+                    wallFace(&d, a, b, hidden, cuts, layer)
                 }
                 d.text(String(format: "%.3f", e.length), at: e.center + n * (t / 2 + 0.12),
                        height: 0.08, rotation: readable, layer: "A-ANNO-DIMS", color: 2)
             case .door:
-                d.line(a, b, layer: "A-DOOR", color: 3)
-                d.line(a, a + n * e.length, layer: "A-DOOR", color: 3)
+                hasDoor = true
+                d.line(a, b, layer: layer, color: 3)
                 d.text(String(format: "D %.3f x %.3f", e.length, e.height), at: e.center - n * 0.2,
                        height: 0.06, rotation: readable, layer: "A-ANNO-DOOR", color: 3)
             case .window:
-                let o = n * 0.04
-                d.line(a + o, b + o, layer: "A-GLAZ", color: 5)
-                d.line(a - o, b - o, layer: "A-GLAZ", color: 5)
-                d.line(a + o, a - o, layer: "A-GLAZ", color: 5)
-                d.line(b + o, b - o, layer: "A-GLAZ", color: 5)
+                d.line(a, b, layer: layer, color: 5)
+                // The edges of the hole, where the wall or the window has a known thickness.
+                let depth = hosts[e.id]?.thickness ?? e.thickness
+                if depth > 0.005 {
+                    let middle = hosts[e.id].map { n * ($0.center - e.center).dot(n) } ?? .zero, o = n * (depth / 2)
+                    for side in [o, o * -1] { d.line(a + middle + side, b + middle + side, layer: layer, color: 5) }
+                }
                 d.text(String(format: "W %.3f x %.3f", e.length, e.height), at: e.center - n * 0.2,
                        height: 0.06, rotation: readable, layer: "A-ANNO-GLAZ", color: 5)
             case .opening:
-                d.line(a, b, layer: "A-OPEN", color: 1)
+                d.line(a, b, layer: layer, color: 1)
                 d.text(String(format: "OP %.3f", e.length), at: e.center - n * 0.2,
                        height: 0.06, rotation: readable, layer: "A-ANNO-OPEN", color: 1)
             case .object:
-                let o = n * (max(e.thickness, 0.02) / 2)
-                d.polygon([a + o, b + o, b - o, a - o], layer: "A-FURN", color: 8)
+                outline(&d, e, layer: layer, color: 8)
                 d.text(e.name, at: e.center, height: 0.06, rotation: readable, layer: "A-ANNO-FURN", color: 8)
             case .beam, .column, .slab, .duct, .pipe, .cableTray, .equipment, .fireProtection:
-                let layer: String
-                switch e.kind {
-                case .beam: layer = "S-BEAM"
-                case .column: layer = "S-COLS"
-                case .slab: layer = "S-SLAB"
-                case .duct: layer = "M-DUCT"
-                case .pipe: layer = "P-PIPE"
-                case .cableTray: layer = "E-TRAY"
-                case .fireProtection: layer = "F-EQPM"
-                default: layer = "M-EQPM"
+                outline(&d, e, layer: layer, color: 4)
+                var label = [e.details?.mark, e.name, size(e)].compactMap { $0 }.joined(separator: " ")
+                if e.kind.isRun, let floor {
+                    hasHeights = true
+                    label += String(format: " BOTTOM %+.3f", e.bottom - floor)
                 }
-                let o = n * (max(e.thickness, 0.02) / 2)
-                d.polygon([a + o, b + o, b - o, a - o], layer: layer, color: 4)
-                d.text("\(e.name) \(String(format: "%.3f", e.length))", at: e.center, height: 0.06,
-                       rotation: readable, layer: "A-ANNO-DIMS", color: 4)
+                d.text(label, at: e.center, height: 0.06, rotation: readable, layer: "A-ANNO-DIMS", color: 4)
             }
         }
         // State drawing units and limits visibly as well as in the DXF header.
-        let corners = elements.flatMap { [$0.planStart, $0.planEnd] }
+        let corners = all.flatMap { $0.planOutline() }
         let left = corners.map(\.x).min() ?? 0, bottom = corners.map(\.y).min() ?? 0
         var notes = ["UNITS: METRES (1 DRAWING UNIT = 1 M). VERIFY INSERTION UNITS IN THE RECEIVING DRAWING.",
                      "PHONE SCAN REFERENCE PLAN. NOT CERTIFIED AS-BUILT. CHECK CRITICAL DIMENSIONS ON SITE."]
-        if elements.contains(where: { $0.kind == .wall && $0.isThicknessAssumed }) {
+        if walls.contains(where: \.isThicknessAssumed) {
             notes.append("LAYER A-WALL-ASSUMED-THK: WALL THICKNESS ASSUMED, NOT MEASURED. A-WALL: SCANNED FACE.")
         }
         if hasInferred {
             notes.append("LAYER A-WALL-INFERRED: HIDDEN FROM THE SCANNER, FOR EXAMPLE BY FURNITURE. POSITION NOT MEASURED.")
         }
+        if hasDoor { notes.append("DOORS ARE DRAWN CLOSED: THE HINGE SIDE AND SWING WERE NOT MEASURED.") }
+        if hasHeights { notes.append("BOTTOM: HEIGHT OF THE LOWEST POINT ABOVE THE FOOT OF THE WALLS, IN METRES.") }
+        if all.contains(where: \.isUnchecked) { notes.append("LAYERS ENDING IN -UNCHECKED: FOUND BY THE APP, NOT CHECKED BY A PERSON.") }
+        notes += selection.notes.map { $0.uppercased() }
         for (i, note) in notes.enumerated() {
             d.text(note, at: Vec3(left, bottom - 0.5 - Double(i) * 0.15, 0), height: 0.08, rotation: 0, layer: "A-ANNO-NOTE", color: 1)
         }
         return d.build()
     }
 
+    /// Sizes in metres, the way they are written on drawings: section, then length.
+    private static func size(_ e: BoxElement) -> String {
+        func m(_ v: Double) -> String { String(format: "%.3f", v) }
+        let other = e.kind.isRun ? e.height : e.length
+        let isEven = e.isRound && abs(other - e.thickness) < 0.001
+        switch e.kind {
+        case .beam, .duct, .pipe, .cableTray:
+            let section = isEven ? "DIA \(m(e.thickness))" : "\(m(e.thickness)) x \(m(e.height))"
+            let slope = !e.isSloping ? "" : e.slope == nil ? " VERTICAL" : String(format: " SLOPE %.1f DEG", abs(e.pitch ?? 0))
+            return "\(section) L \(m(e.length))\(slope)"
+        case .slab: return "\(m(e.length)) x \(m(e.thickness)) THK \(m(e.height))"
+        default: return (isEven ? "DIA \(m(e.thickness))" : "\(m(e.length)) x \(m(e.thickness))") + " H \(m(e.height))"
+        }
+    }
+
+    /// The outline seen from above, at its real size.
+    private static func outline(_ d: inout DXFWriter, _ e: BoxElement, layer: String, color: Int) {
+        let isUpright = !e.kind.isRun || e.slope == nil
+        let across = e.kind.isRun ? e.height : e.length
+        if e.thickness < 0.001 {
+            let reach = e.axis * (e.length / 2)
+            d.line(e.center - reach, e.center + reach, layer: layer, color: color)
+        } else if e.isRound, isUpright, abs(across - e.thickness) < 0.001 {
+            d.circle(e.center, radius: e.thickness / 2, layer: layer, color: color)
+        } else if e.isRound, isUpright {
+            let u = e.xAxis.normalized * (across / 2), v = e.planNormal.normalized * (e.thickness / 2)
+            d.polygon((0..<48).map { e.center + u * cos(Double($0) * Double.pi / 24) + v * sin(Double($0) * Double.pi / 24) }, layer: layer, color: color)
+        } else {
+            d.polygon(e.planOutline(minimumWidth: 0), layer: layer, color: color)
+        }
+    }
+
+    /// The parts of a wall between its doors, windows and openings.
+    static func remaining(_ length: Double, _ gaps: [ClosedRange<Double>]) -> [ClosedRange<Double>] {
+        var out: [ClosedRange<Double>] = [], at = 0.0
+        for gap in gaps.sorted(by: { $0.lowerBound < $1.lowerBound }) {
+            if gap.lowerBound - at > 0.001 { out.append(at...gap.lowerBound) }
+            at = max(at, gap.upperBound)
+        }
+        if length - at > 0.001 { out.append(at...length) }
+        return out
+    }
+
     /// The room-side line of a wall from `a` to `b`: seen parts on A-WALL, hidden parts on A-WALL-INFERRED.
-    private static func wallFace(_ d: inout DXFWriter, _ a: Vec3, _ b: Vec3, _ hidden: [ClosedRange<Double>]) {
+    private static func wallFace(_ d: inout DXFWriter, _ a: Vec3, _ b: Vec3, _ hidden: [ClosedRange<Double>],
+                                 _ cuts: [ClosedRange<Double>], _ layer: String) {
         let length = (b - a).length, along = (b - a).normalized
         func line(_ from: Double, _ to: Double, _ layer: String, _ color: Int) {
-            if to - from > 0.001 { d.line(a + along * from, a + along * to, layer: layer, color: color) }
+            for part in remaining(length, cuts) {
+                let p = max(from, part.lowerBound), q = min(to, part.upperBound)
+                if q - p > 0.001 { d.line(a + along * p, a + along * q, layer: layer, color: color) }
+            }
         }
         var at = 0.0
         for part in hidden.sorted(by: { $0.lowerBound < $1.lowerBound }) {
             let from = max(at, min(length, part.lowerBound)), to = max(from, min(length, part.upperBound))
-            line(at, from, "A-WALL", 7)
+            line(at, from, layer, 7)
             line(from, to, "A-WALL-INFERRED", 6)
             at = to
         }
-        line(at, length, "A-WALL", 7)
+        line(at, length, layer, 7)
     }
 }

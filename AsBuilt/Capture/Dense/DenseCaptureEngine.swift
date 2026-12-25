@@ -76,6 +76,8 @@ final class DenseCaptureEngine: NSObject, ObservableObject, ARSessionDelegate {
     /// Where the phone was when a sample was last taken, for the speed.
     private var lastPosition: SIMD3<Float>?
     private var lastHealthCheck: TimeInterval = 0
+    /// Too far, too close, too fast or too little depth, as of the last sample.
+    private var sampleHint: String?
     private var tracking = "Initialising…" {
         didSet { if tracking != oldValue { Diagnostics.log("tracking", ["state": tracking.isEmpty ? "normal" : tracking]) } }
     }
@@ -155,6 +157,8 @@ final class DenseCaptureEngine: NSObject, ObservableObject, ARSessionDelegate {
                     if let review {
                         self.passReview = review
                         self.pass = review.number + 1
+                        // The closed round takes far less memory. The next frame finds out whether that is enough.
+                        self.full = false
                     } else { self.failure = "Nothing usable was recorded in this round. Tap the red button and scan again." }
                 case .failure(let error): self.failure = error.localizedDescription
                 }
@@ -213,7 +217,7 @@ final class DenseCaptureEngine: NSObject, ObservableObject, ARSessionDelegate {
             return
         }
         let returnHint = activeSeconds < returnHintUntil ? "Position may be off: first scan a surface you already scanned" : nil
-        coach = returnHint ?? coverageInstruction(frame.camera.transform)
+        coach = sampleHint ?? returnHint ?? coverageInstruction(frame.camera.transform)
             ?? "Sweep slowly from floor to ceiling. Show corners, and beams from below and from both sides."
         guard frame.timestamp - lastSample >= 1.0 / 6.0 else { return }
         let seconds = frame.timestamp - lastSample
@@ -227,10 +231,11 @@ final class DenseCaptureEngine: NSObject, ObservableObject, ARSessionDelegate {
             let position = frame.camera.transform.columns.3
             let moved = lastPosition.map { simd_distance($0, SIMD3(position.x, position.y, position.z)) } ?? 0
             lastPosition = SIMD3(position.x, position.y, position.z)
-            if let distance = rangeMeters, Double(distance) > quality.maxDepth { coach = "Too far. Move closer to the surface" }
-            else if let distance = rangeMeters, distance < 0.35 { coach = "Too close. Step back to about 1 m" }
-            else if usableDepth < 0.15 { coach = "Aim at a solid, well-lit surface. Glass and mirrors do not scan." }
-            else if seconds < 0.5 && Double(moved) / seconds > 0.7 { coach = "Too fast. Walk slowly" }
+            if let distance = rangeMeters, Double(distance) > quality.maxDepth { sampleHint = "Too far. Move closer to the surface" }
+            else if let distance = rangeMeters, distance < 0.35 { sampleHint = "Too close. Step back to about 1 m" }
+            else if usableDepth < 0.15 { sampleHint = "Aim at a solid, well-lit surface. Glass and mirrors do not scan." }
+            else if seconds < 0.5 && Double(moved) / seconds > 0.7 { sampleHint = "Too fast. Walk slowly" }
+            else { sampleHint = nil }
             if usableDepth >= 0.15 && integ.integrate(s) {
                 if let previous = lastAcceptedSample {
                     let seconds = min(0.25, frame.timestamp - previous)
@@ -306,8 +311,9 @@ final class DenseCaptureEngine: NSObject, ObservableObject, ARSessionDelegate {
     /// One instruction toward the nearest weak observed surface, from spatial coverage.
     private func coverageInstruction(_ t: simd_float4x4) -> String? {
         guard let target = coverage?.target else { return nil }
+        // ARKit's camera axes belong to the phone held sideways. Upright, its x axis points down and its y axis right.
         return CoverageGuide.instruction(for: target, camera: vector(t.columns.3), forward: vector(-t.columns.2),
-                                         right: vector(t.columns.0), up: vector(t.columns.1))
+                                         right: vector(t.columns.1), up: vector(-t.columns.0))
     }
 
     private func updateFocus(pose: simd_float4x4, seconds: Double) {
@@ -333,7 +339,21 @@ final class DenseCaptureEngine: NSObject, ObservableObject, ARSessionDelegate {
 
     nonisolated func session(_ session: ARSession, didFailWithError error: Error) {
         let msg = error.localizedDescription
-        MainActor.assumeIsolated { recording = false; trackingReady = false; failure = msg }
+        MainActor.assumeIsolated {
+            recording = false
+            trackingReady = false
+            failure = "The camera stopped: \(msg) It is being started again. What you scanned is kept."
+            guard let dir else { return }
+            if !breakReported { trackingBroke("session failed") }
+            breakReported = true
+            jumps.reset()
+            stableSince = nil
+            // Without this the red button stays locked until the scan is given up.
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                self?.run(in: dir)
+            }
+        }
     }
 
     nonisolated func sessionWasInterrupted(_ session: ARSession) {
